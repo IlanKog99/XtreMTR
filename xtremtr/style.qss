@@ -1,0 +1,225 @@
+QWidget {
+    background: $window_bg;
+    color: $text;
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Cantarell", "DejaVu Sans", sans-serif;
+    font-size: 11pt;
+}
+QMainWindow, QDialog { background: $window_bg; }
+QLabel, QCheckBox { background: transparent; }
+
+#Headerbar { background: $headerbar_bg; border-bottom: 1px solid $border; }
+#Statusbar { background: $headerbar_bg; border-top: 1px solid $border; }
+#Sidebar   { background: $headerbar_bg; border-right: 1px solid $border; }
+#Card      { background: $view_bg; border: 1px solid $border; border-radius: 12px; }
+#StatusText { color: $text_dim; }
+#StatusDot { color: $text_dim; }
+#StatusDot[running="true"] { color: $success; }
+#SectionLabel { color: $text_dim; font-size: 10pt; font-weight: 600; }
+
+QLineEdit {
+    background: $raised_bg;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 6px 10px;
+    selection-background-color: $accent;
+    selection-color: $accent_text;
+}
+QLineEdit:focus { border: 1px solid $accent; }
+QLineEdit[invalid="true"] { border: 1px solid $destructive; }
+QLineEdit:disabled {
+    color: $text_dim;
+    background: $window_bg;
+    border-color: $border;
+}
+
+QPushButton {
+    background: $raised_bg;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 6px 12px;
+}
+QPushButton:hover  { background: $border; }
+QPushButton:pressed { background: $headerbar_bg; }
+QPushButton:disabled { color: $text_dim; }
+
+QToolButton {
+    background: $raised_bg;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 6px 12px;
+}
+QToolButton:hover  { background: $border; }
+QToolButton:pressed { background: $headerbar_bg; }
+QToolButton::menu-indicator { image: none; width: 0; }
+
+#PrimaryButton {
+    background: $accent;
+    color: $accent_text;
+    border: 1px solid $accent;
+    border-radius: 6px;
+    padding: 6px 20px;
+    font-weight: 600;
+}
+#PrimaryButton:hover { background: $accent_hover; border-color: $accent_hover; }
+#PrimaryButton[running="true"] { background: $destructive; border-color: $destructive; color: #ffffff; }
+
+/* Wide enough for "Continue", so toggling it does not shove the menu button
+   sideways under the cursor. min-width is the text box, padding is on top.
+   Only one of the two states is coloured: while probes are flowing this is an
+   ordinary button, and it fills with the accent only while the trace is held. The
+   plain state therefore inherits QPushButton's hover, pressed and disabled rules
+   untouched - an ID selector here would silently outrank all three. */
+#PauseButton { min-width: 62px; }
+#PauseButton[paused="true"] { background: $accent; border-color: $accent; color: $accent_text; }
+#PauseButton[paused="true"]:hover { background: $accent_hover; border-color: $accent_hover; }
+#PauseButton[paused="true"]:pressed { background: $headerbar_bg; border-color: $border; color: $text; }
+
+/* Export and its arrow are one control cut in two, not two buttons: Export owns
+   the outer left corners, the arrow the outer right ones, the seam is square on
+   both sides, and the divider is Export's right border alone - the arrow drops
+   its own, so the seam stays 1px wide in every state. The arrow is one glyph, so
+   it needs none of QToolButton's 12px of side padding. */
+#ExportButton { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+#ExportArrow {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    border-left: none;
+    padding: 6px 8px;
+}
+
+QTableView {
+    background: $view_bg;
+    alternate-background-color: $alt_row;
+    gridline-color: transparent;
+    border: none;
+    selection-background-color: $accent;
+    selection-color: $accent_text;
+    outline: none;
+}
+QTableView::item { padding: 4px 8px; border: none; }
+/* Both halves stated explicitly, because the selection-* properties above are not
+   enough on Windows: that style paints the item background itself and ignores
+   selection-background-color, while still honouring selection-color - so the row
+   keeps its ordinary background and the text turns $accent_text, which is
+   near-black on a dark theme and white on a light one. Invisible either way, in
+   every theme except the one whose $accent_text happens to match. This rule wins
+   over both the style and the model's ForegroundRole. */
+QTableView::item:selected { background: $accent; color: $accent_text; }
+QHeaderView::section {
+    background: $headerbar_bg;
+    color: $text_dim;
+    border: none;
+    border-bottom: 1px solid $border;
+    padding: 7px 8px;
+    font-weight: 600;
+}
+QTableCornerButton::section { background: $headerbar_bg; border: none; }
+
+QComboBox, QSpinBox, QDoubleSpinBox {
+    background: $raised_bg;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 5px 8px;
+}
+QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border: 1px solid $accent; }
+QComboBox::drop-down { border: none; width: 22px; }
+QSpinBox::up-button, QSpinBox::down-button,
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
+    background: transparent;
+    border: none;
+    width: 22px;
+    height: 15px;
+}
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-position: top right;
+    border-top-right-radius: 5px;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 5px;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover { background: $border; }
+QSpinBox::up-button:pressed, QSpinBox::down-button:pressed,
+QDoubleSpinBox::up-button:pressed, QDoubleSpinBox::down-button:pressed { background: $headerbar_bg; }
+
+/* Once a spin button paints a background of its own Qt stops drawing the native
+   arrow, and QSS has no way to state a triangle - Qt renders a one-sided border as
+   a plain bar, not a mitre. So the glyph is a conical gradient: a 90 degree wedge
+   of colour with its apex at the centre of the box, which the box clips into a
+   triangle. The margin lifts that half-box triangle back to the button's centre. */
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    width: 14px; height: 14px; margin-bottom: 7px;
+    background: qconicalgradient(cx:0.5, cy:0.5, angle:225, stop:0 $text,
+        stop:0.25 $text, stop:0.2501 transparent, stop:1 transparent);
+}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QComboBox::down-arrow {
+    width: 14px; height: 14px; margin-top: 7px;
+    background: qconicalgradient(cx:0.5, cy:0.5, angle:45, stop:0 $text,
+        stop:0.25 $text, stop:0.2501 transparent, stop:1 transparent);
+}
+/* :off is a step that would go past the range - dim it like a disabled one. The
+   pair is $text over $text_dim, not $text_dim over $border: Dracula and Catppuccin
+   both set border == raised_bg, so a $border arrow measured 0x0 visible pixels
+   there and the control read as broken rather than as disabled. */
+QSpinBox::up-arrow:disabled, QSpinBox::up-arrow:off,
+QDoubleSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:off {
+    background: qconicalgradient(cx:0.5, cy:0.5, angle:225, stop:0 $text_dim,
+        stop:0.25 $text_dim, stop:0.2501 transparent, stop:1 transparent);
+}
+QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off,
+QDoubleSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:off,
+QComboBox::down-arrow:disabled {
+    background: qconicalgradient(cx:0.5, cy:0.5, angle:45, stop:0 $text_dim,
+        stop:0.25 $text_dim, stop:0.2501 transparent, stop:1 transparent);
+}
+QComboBox QAbstractItemView {
+    background: $raised_bg;
+    border: 1px solid $border;
+    selection-background-color: $accent;
+    selection-color: $accent_text;
+}
+QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
+    color: $text_dim;
+    background: $window_bg;
+    border-color: $border;
+}
+
+QCheckBox { spacing: 8px; }
+QCheckBox:disabled { color: $text_dim; }
+
+QMenu {
+    background: $raised_bg;
+    border: 1px solid $border;
+    border-radius: 8px;
+    padding: 4px;
+}
+QMenu::item { padding: 6px 24px 6px 12px; border-radius: 4px; }
+QMenu::item:selected { background: $accent; color: $accent_text; }
+QMenu::separator { height: 1px; background: $border; margin: 4px 8px; }
+
+QTabWidget::pane { border: none; }
+QTabBar::tab {
+    background: transparent;
+    color: $text_dim;
+    padding: 7px 16px;
+    border-radius: 6px;
+    margin-right: 4px;
+}
+QTabBar::tab:selected { background: $raised_bg; color: $text; }
+
+QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: $border; border-radius: 5px; min-height: 28px; }
+QScrollBar::handle:vertical:hover { background: $text_dim; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
+QScrollBar::handle:horizontal { background: $border; border-radius: 5px; min-width: 28px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+QToolTip {
+    background: $raised_bg;
+    color: $text;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 4px 8px;
+}

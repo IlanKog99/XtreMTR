@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+shots/
+.venv/
+.claude/
+.impeccable/
+dist/
+xtremtr/settings.ini
+XtreMTR-error.log

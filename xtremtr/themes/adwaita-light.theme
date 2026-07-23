@@ -1,0 +1,19 @@
+[Theme]
+Name = Adwaita Light
+Variant = light
+
+[Colors]
+window_bg    = #fafafa
+view_bg      = #ffffff
+headerbar_bg = #ebebeb
+raised_bg    = #ffffff
+alt_row      = #f5f5f5
+border       = #d6d6d6
+text         = #2e3436
+text_dim     = #6f7376
+accent       = #1c71d8
+accent_hover = #1a5fb4
+accent_text  = #ffffff
+destructive  = #c01c28
+warning      = #8f5d00
+success      = #1e9159

@@ -1,0 +1,19 @@
+[Theme]
+Name = Nord
+Variant = dark
+
+[Colors]
+window_bg    = #2e3440
+view_bg      = #373d4c
+headerbar_bg = #323a48
+raised_bg    = #434c5e
+alt_row      = #333b48
+border       = #4c566a
+text         = #eceff4
+text_dim     = #a8b1c2
+accent       = #88c0d0
+accent_hover = #8fbcbb
+accent_text  = #2e3440
+destructive  = #d6999f
+warning      = #d99e26
+success      = #a3be8c

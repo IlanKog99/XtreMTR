@@ -1,0 +1,19 @@
+[Theme]
+Name = Catppuccin Mocha
+Variant = dark
+
+[Colors]
+window_bg    = #1e1e2e
+view_bg      = #181825
+headerbar_bg = #313244
+raised_bg    = #313244
+alt_row      = #1e1e2e
+border       = #45475a
+text         = #cdd6f4
+text_dim     = #a6adc8
+accent       = #89b4fa
+accent_hover = #b4befe
+accent_text  = #1e1e2e
+destructive  = #f38ba8
+warning      = #be870e
+success      = #a6e3a1
