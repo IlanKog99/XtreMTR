@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"runtime"
 	"time"
 	"unsafe"
 
@@ -84,6 +85,11 @@ func (p *winProber) Probe(dst [4]byte, ttl, payloadSize int, timeout time.Durati
 		uintptr(uint32(len(reply))),
 		uintptr(uint32(timeout.Milliseconds())),
 	)
+	// LazyProc.Call is not the special-cased assembly syscall, so the GC could
+	// otherwise free these while IcmpSendEcho blocks on their pointers.
+	runtime.KeepAlive(payload)
+	runtime.KeepAlive(opts)
+	runtime.KeepAlive(reply)
 	if ret == 0 {
 		return Reply{OK: false}
 	}

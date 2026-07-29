@@ -57,30 +57,12 @@ func Defaults() Settings {
 	}
 }
 
-func clamp(v, lo, hi int) int {
-	if v > hi {
-		return hi
-	}
-	if v < lo {
-		return lo
-	}
-	return v
-}
-
-func clampF(v, lo, hi float64) float64 {
-	if v > hi {
-		return hi
-	}
-	if v < lo {
-		return lo
-	}
-	return v
-}
+func clamp[T int | float64](v, lo, hi T) T { return max(lo, min(v, hi)) }
 
 // Clamped returns s with all numeric/enum fields clamped or coerced to
 // valid ranges.
 func (s Settings) Clamped() Settings {
-	s.Interval = clampF(s.Interval, 0.1, 2.0)
+	s.Interval = clamp(s.Interval, 0.1, 2.0)
 	s.MaxHops = clamp(s.MaxHops, 1, 64)
 	s.PacketSize = clamp(s.PacketSize, 32, 1472)
 	s.TimeoutMs = clamp(s.TimeoutMs, 100, 5000)

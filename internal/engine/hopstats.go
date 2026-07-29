@@ -37,7 +37,8 @@ func (h *HopStats) Record(rttMs *float64, fromIP string) {
 		v := *rttMs
 		h.Recv++
 		h.total += v
-		h.Last = rttMs
+		l := v
+		h.Last = &l
 		if h.Best == nil || v < *h.Best {
 			b := v
 			h.Best = &b
