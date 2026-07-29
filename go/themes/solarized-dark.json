@@ -1,0 +1,5 @@
+{"name":"Solarized Dark","variant":"dark","colors":{
+  "window_bg":"#002b36","view_bg":"#073642","headerbar_bg":"#04303c","raised_bg":"#073642",
+  "alt_row":"#05303b","border":"#586e75","text":"#93a1a1","text_dim":"#677d86",
+  "accent":"#2073ae","accent_hover":"#268bd2","accent_text":"#fdf6e3",
+  "destructive":"#eb8b89","warning":"#ffe080","success":"#859900"}}

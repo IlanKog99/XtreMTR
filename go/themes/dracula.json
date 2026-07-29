@@ -1,0 +1,5 @@
+{"name":"Dracula","variant":"dark","colors":{
+  "window_bg":"#282a36","view_bg":"#21222c","headerbar_bg":"#343746","raised_bg":"#44475a",
+  "alt_row":"#2b2d3a","border":"#44475a","text":"#f8f8f2","text_dim":"#9ca0b0",
+  "accent":"#bd93f9","accent_hover":"#caa9fa","accent_text":"#282a36",
+  "destructive":"#ff6666","warning":"#a7b508","success":"#50fa7b"}}
