@@ -76,14 +76,16 @@ func (e *Engine) Start(dst [4]byte, cfg Config) error {
 	}
 	e.running = true
 	e.paused.Store(false)
+	e.wg.Add(cfg.MaxHops)
+	if cfg.ResolveDNS {
+		e.wg.Add(1)
+	}
 	e.mu.Unlock()
 
 	for ttl := 1; ttl <= cfg.MaxHops; ttl++ {
-		e.wg.Add(1)
 		go e.worker(ctx, ttl, dst, cfg)
 	}
 	if cfg.ResolveDNS {
-		e.wg.Add(1)
 		go e.resolver(ctx)
 	}
 	return nil
@@ -147,6 +149,7 @@ func (e *Engine) worker(ctx context.Context, ttl int, dst [4]byte, cfg Config) {
 			continue
 		}
 
+		started := time.Now()
 		reply := e.prober.Probe(dst, ttl, cfg.PacketSize, cfg.Timeout)
 		// A probe can outlive the run that started it; drop a late reply.
 		select {
@@ -159,22 +162,25 @@ func (e *Engine) worker(ctx context.Context, ttl int, dst [4]byte, cfg Config) {
 		e.mu.Lock()
 		hop := &e.hops[ttl-1]
 		if reply.OK {
-			rtt := reply.RTTms // fresh pointer per probe; Record aliases it
+			rtt := reply.RTTms // fresh local per probe; Record copies it
 			hop.Record(&rtt, reply.Addr)
 		} else {
 			hop.Record(nil, reply.Addr)
 		}
-		if reply.Final {
+		if reply.Final && (e.finalTTL == 0 || ttl < e.finalTTL) {
 			e.finalTTL = ttl
-			e.finalMisses = 0
 		}
-		if ttl == e.finalTTL && !reply.OK {
-			e.finalMisses++
-			if e.finalMisses >= FinalMissLimit {
-				// Destination went quiet: unlatch so parked workers find the
-				// new tail if the route lengthened.
-				e.finalTTL = 0
+		if ttl == e.finalTTL {
+			if reply.Final {
 				e.finalMisses = 0
+			} else {
+				e.finalMisses++
+				if e.finalMisses >= FinalMissLimit {
+					// Destination stopped answering here (timeout, or the hop became a
+					// transit node): unlatch so parked workers find the new tail.
+					e.finalTTL = 0
+					e.finalMisses = 0
+				}
 			}
 		}
 		if cfg.ResolveDNS && reply.OK && reply.Addr != "" {
@@ -197,7 +203,8 @@ func (e *Engine) worker(ctx context.Context, ttl int, dst [4]byte, cfg Config) {
 			}
 		}
 
-		if !sleep(ctx, cfg.Interval) {
+		// Pace the cadence at Interval including probe time, matching engine.py.
+		if !sleep(ctx, cfg.Interval-time.Since(started)) {
 			return
 		}
 	}
@@ -229,12 +236,28 @@ func (e *Engine) resolver(ctx context.Context) {
 }
 
 // Snapshot deep-copies the hops (including the RTT pointer values) so the
-// frontend never races the workers.
+// frontend never races the workers. It returns only the rows worth showing:
+// up to the latched destination, or up to the last hop that has ever answered
+// while the destination is still unknown (matching engine.py:hops()).
 func (e *Engine) Snapshot() []HopStats {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]HopStats, len(e.hops))
-	copy(out, e.hops)
+
+	limit := e.finalTTL
+	if limit == 0 {
+		limit = 1
+		for i := range e.hops {
+			if e.hops[i].Recv > 0 && e.hops[i].TTL > limit {
+				limit = e.hops[i].TTL
+			}
+		}
+	}
+	if limit > len(e.hops) {
+		limit = len(e.hops)
+	}
+
+	out := make([]HopStats, limit)
+	copy(out, e.hops[:limit])
 	for i := range out {
 		out[i].Last = clonef(out[i].Last)
 		out[i].Best = clonef(out[i].Best)

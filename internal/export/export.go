@@ -93,9 +93,9 @@ func ToText(target string, hops []engine.HopStats) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// round4 rounds to 4 decimal places, matching Python's round(v, 4).
+// round4 rounds to 4 decimal places, matching Python's banker's round(v, 4).
 func round4(v float64) float64 {
-	return math.Round(v*1e4) / 1e4
+	return math.RoundToEven(v*1e4) / 1e4
 }
 
 // strOrNull returns nil for "" so it marshals to JSON null instead of "".
@@ -181,7 +181,7 @@ func ToHTML(target string, hops []engine.HopStats) string {
 		"td{padding:6px 8px;border-bottom:1px solid #2a2a2a}" +
 		"tr:nth-child(even) td{background:#262626}" +
 		"</style></head><body>" +
-		"<h2>XtreMTR - " + escTarget + "</h2>" +
+		"<h2>XtreMTR trace to " + escTarget + "</h2>" +
 		"<table><thead><tr>" + head.String() + "</tr></thead><tbody>" + body.String() + "</tbody></table>" +
 		"</body></html>\n"
 }

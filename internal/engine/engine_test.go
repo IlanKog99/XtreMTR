@@ -28,6 +28,14 @@ func readFinalTTL(e *Engine) int {
 	return e.finalTTL
 }
 
+// rawSent reads e.hops[ttl-1].Sent under the lock, bypassing Snapshot's row cap
+// so a parked worker past the latch is still observable.
+func rawSent(e *Engine, ttl int) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.hops[ttl-1].Sent
+}
+
 func totalSent(hops []HopStats) int {
 	n := 0
 	for _, h := range hops {
@@ -46,10 +54,12 @@ func cfg(maxHops int, resolveDNS bool) Config {
 	}
 }
 
-// TestReachesFinalHop: ttl 3 answers Final; hops above it park with Sent==0.
-// Probes for ttl>3 block on `release` so they never record before we assert.
-func TestReachesFinalHop(t *testing.T) {
-	release := make(chan struct{})
+// TestParkedWorkersFreeze: ttl 3 answers Final; workers above it must park -
+// stop calling Probe entirely. The fake returns IMMEDIATELY, so a frozen Sent
+// while the lower TTLs keep climbing can only be parking, not a blocked probe.
+// (A parked worker may catch a single startup probe before the latch lands, so
+// this asserts "frozen after the latch", not a literal Sent==0.)
+func TestParkedWorkersFreeze(t *testing.T) {
 	fn := func(ttl int) probe.Reply {
 		switch {
 		case ttl < 3:
@@ -57,31 +67,42 @@ func TestReachesFinalHop(t *testing.T) {
 		case ttl == 3:
 			return probe.Reply{OK: true, Addr: "10.0.0.3", RTTms: 3, Final: true}
 		default:
-			<-release // park here so ttl 4+ never records during the assert window
-			return probe.Reply{OK: false}
+			return probe.Reply{OK: false} // returns at once; only parking can stop it
 		}
 	}
 	e := New(fakeProber{fn}, nilResolve)
 	if err := e.Start(dst, cfg(5, false)); err != nil {
 		t.Fatal(err)
 	}
+	defer e.Stop()
 
-	time.Sleep(60 * time.Millisecond) // let the sweep latch ttl 3
-	if ft := readFinalTTL(e); ft != 3 {
-		t.Errorf("finalTTL=%d want 3", ft)
-	}
-	snap := e.Snapshot()
-	if snap[2].Sent == 0 {
-		t.Errorf("ttl 3 never probed")
-	}
-	for _, ttl := range []int{4, 5} {
-		if s := snap[ttl-1].Sent; s != 0 {
-			t.Errorf("parked ttl %d Sent=%d want 0", ttl, s)
+	for i := 0; i < 100; i++ {
+		time.Sleep(5 * time.Millisecond)
+		if readFinalTTL(e) == 3 {
+			break
 		}
 	}
+	if ft := readFinalTTL(e); ft != 3 {
+		t.Fatalf("finalTTL=%d want 3 (never latched)", ft)
+	}
 
-	close(release) // let the blocked probes return so Stop can drain
-	e.Stop()
+	time.Sleep(20 * time.Millisecond) // let any startup probe land and the tail park
+	a1, a4, a5 := rawSent(e, 1), rawSent(e, 4), rawSent(e, 5)
+	if a4 > 1 || a5 > 1 {
+		t.Errorf("parked ttl 4/5 Sent=%d/%d: probed past the one startup sweep", a4, a5)
+	}
+
+	time.Sleep(40 * time.Millisecond) // ~8 intervals: a free worker would climb here
+	b1, b4, b5 := rawSent(e, 1), rawSent(e, 4), rawSent(e, 5)
+	if b1 <= a1 {
+		t.Errorf("ttl 1 Sent %d -> %d: active worker did not advance", a1, b1)
+	}
+	if b4 != a4 {
+		t.Errorf("ttl 4 Sent %d -> %d: parked worker kept probing", a4, b4)
+	}
+	if b5 != a5 {
+		t.Errorf("ttl 5 Sent %d -> %d: parked worker kept probing", a5, b5)
+	}
 }
 
 // TestPauseFreezesCounters: while paused, Sent must not move; Resume grows it.
@@ -181,6 +202,86 @@ func TestUnlatchOnFinalMisses(t *testing.T) {
 		}
 	}
 	t.Errorf("finalTTL=%d after %d probes, want 0 (unlatched)", readFinalTTL(e), n.Load())
+}
+
+// TestUnlatchOnTransitReplies: the former destination keeps answering but is no
+// longer Final (it became a transit hop). A non-Final reply at the latched TTL
+// counts as a miss, so after FinalMissLimit of them the latch clears and the
+// parked tail resumes. Guards FIX 1: the old code only counted timeouts.
+func TestUnlatchOnTransitReplies(t *testing.T) {
+	var n atomic.Int32
+	fn := func(ttl int) probe.Reply {
+		if ttl != 3 {
+			return probe.Reply{OK: true, Addr: fmt.Sprintf("10.0.0.%d", ttl), RTTms: float64(ttl)}
+		}
+		if n.Add(1) == 1 {
+			return probe.Reply{OK: true, Addr: "10.0.0.3", RTTms: 3, Final: true}
+		}
+		// Answers, but no longer the destination: OK yet not Final.
+		return probe.Reply{OK: true, Addr: "10.0.0.3", RTTms: 3}
+	}
+	e := New(fakeProber{fn}, nilResolve)
+	if err := e.Start(dst, cfg(5, false)); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Stop()
+
+	// 1 Final + FinalMissLimit transit replies at ~5ms each; poll up to ~1s.
+	unlatched := false
+	for i := 0; i < 200; i++ {
+		time.Sleep(5 * time.Millisecond)
+		if readFinalTTL(e) == 0 && n.Load() > FinalMissLimit {
+			unlatched = true
+			break
+		}
+	}
+	if !unlatched {
+		t.Fatalf("finalTTL=%d after %d ttl-3 replies, want 0 (transit replies never unlatched)",
+			readFinalTTL(e), n.Load())
+	}
+
+	// Unlatched: ttl 4 was parked at the latch and must start probing again.
+	before := rawSent(e, 4)
+	for i := 0; i < 100; i++ {
+		time.Sleep(5 * time.Millisecond)
+		if rawSent(e, 4) > before {
+			return
+		}
+	}
+	t.Errorf("ttl 4 Sent stuck at %d after unlatch, want it climbing", before)
+}
+
+// TestSnapshotTruncatesAtFinal: once latched at ttl 3, Snapshot returns exactly
+// 3 rows even though 8 workers were spawned (covers FIX 5's row cap).
+func TestSnapshotTruncatesAtFinal(t *testing.T) {
+	fn := func(ttl int) probe.Reply {
+		switch {
+		case ttl < 3:
+			return probe.Reply{OK: true, Addr: fmt.Sprintf("10.0.0.%d", ttl), RTTms: float64(ttl)}
+		case ttl == 3:
+			return probe.Reply{OK: true, Addr: "10.0.0.3", RTTms: 3, Final: true}
+		default:
+			return probe.Reply{OK: false}
+		}
+	}
+	e := New(fakeProber{fn}, nilResolve)
+	if err := e.Start(dst, cfg(8, false)); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Stop()
+
+	for i := 0; i < 100; i++ {
+		time.Sleep(5 * time.Millisecond)
+		if readFinalTTL(e) == 3 {
+			break
+		}
+	}
+	if ft := readFinalTTL(e); ft != 3 {
+		t.Fatalf("finalTTL=%d want 3 (never latched)", ft)
+	}
+	if n := len(e.Snapshot()); n != 3 {
+		t.Errorf("Snapshot returned %d rows, want 3 (capped at finalTTL)", n)
+	}
 }
 
 // TestSnapshotIsDeepCopy: mutating a snapshot must not touch engine state.
