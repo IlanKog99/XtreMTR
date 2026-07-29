@@ -2,7 +2,7 @@
 
 A continuous traceroute tool for Windows — the live per-hop loss and latency table
 WinMTR gives you — built with **Go + Wails** and a **Svelte** UI. It is a full port of
-[XtreMTR](../XtreMTR) (PySide6): same features, different stack.
+[XtreMTR](../python) (PySide6): same features, different stack.
 
 ## Requirements
 
