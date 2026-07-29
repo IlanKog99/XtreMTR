@@ -1,7 +1,6 @@
 <script>
   import { get } from "svelte/store";
-  import { store, saveSettings, loadTheme, FORMATS, LAYOUT_OPTIONS } from "../lib/store.js";
-  import { applyLayout } from "../lib/theme.js";
+  import { store, saveSettings, loadTheme, previewLayout, FORMATS, LAYOUT_OPTIONS } from "../lib/store.js";
 
   let { onclose } = $props();
 
@@ -21,16 +20,26 @@
 
   function onLayout(e) {
     draft.Layout = e.currentTarget.value;
-    applyLayout(draft.Layout); // live preview
+    previewLayout(draft.Layout); // live preview via the store App reacts to
   }
 
+  // An emptied number input binds to null; Go clamps ranges but must not get
+  // null, so fall back to the value in force when the field was left blank.
+  const numOr = (v, fallback) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
+
   async function save() {
-    await saveSettings({ ...draft });
+    await saveSettings({
+      ...draft,
+      Interval: numOr(draft.Interval, original.Interval),
+      MaxHops: numOr(draft.MaxHops, original.MaxHops),
+      PacketSize: numOr(draft.PacketSize, original.PacketSize),
+      TimeoutMs: numOr(draft.TimeoutMs, original.TimeoutMs),
+    });
     onclose?.();
   }
 
   async function cancel() {
-    applyLayout(original.Layout);
+    previewLayout(original.Layout);
     await loadTheme(original.Theme);
     onclose?.();
   }

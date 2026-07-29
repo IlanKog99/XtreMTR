@@ -76,7 +76,7 @@ body {
   flex-direction: column;
 }
 
-.view.boxed-card {
+.view.layout-boxed-card {
   padding: 18px 18px 12px;
 }
 
@@ -390,8 +390,19 @@ table.hops {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
   width: 100%;
+}
+
+/* A fixed trailing gutter (triangle 9px + 6px gap) reserved on every loss cell,
+   so the numbers share one right edge whether or not that row has a triangle.
+   The slot keeps its width even when TrendTriangle renders nothing (trend 0). */
+.loss-trend {
+  flex: none;
+  width: 9px;
+  margin-left: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .trend {

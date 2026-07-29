@@ -79,10 +79,10 @@
         >
           <td class="num">{hop.ttl}</td>
           <td class="host" style="color:{hostColor(hop, selected)}">{hop.label}</td>
-          <td class="num loss-cell">
+          <td class="num">
             <span class="loss">
               <span style="color:{lossColor(hop.loss_pct, selected)}">{hop.loss_pct.toFixed(1)}</span>
-              <TrendTriangle trend={hop.trend} {selected} />
+              <span class="loss-trend"><TrendTriangle trend={hop.trend} {selected} /></span>
             </span>
           </td>
           <td class="num">{hop.sent}</td>

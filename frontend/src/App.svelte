@@ -78,7 +78,7 @@
       </aside>
     {/if}
 
-    <section class="view {layout}">
+    <section class="view layout-{layout}">
       {#if layout === "boxed-card"}
         <div class="card"><HopTable /></div>
       {:else}

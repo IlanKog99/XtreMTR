@@ -1,6 +1,6 @@
 import { writable, get } from "svelte/store";
 import { call, on } from "./wails.js";
-import { applyTheme, applyLayout } from "./theme.js";
+import { applyTheme } from "./theme.js";
 
 // The nine table columns, in the order every renderer shares (matches the Go
 // export package's COLUMNS).
@@ -90,8 +90,16 @@ export async function initApp() {
   const settings = await call("GetSettings");
   const themes = await call("ListThemes");
   set({ settings, themes });
-  applyLayout(settings.Layout);
   await loadTheme(settings.Theme);
+}
+
+export const setStatus = (status) => set({ status });
+
+// Live layout preview: App renders off settings.Layout, so updating it in the
+// store switches the layout without persisting. Preferences restores it on
+// Cancel and persists it via saveSettings on Save.
+export function previewLayout(layout) {
+  store.update((s) => (s.settings ? { ...s, settings: { ...s.settings, Layout: layout } } : s));
 }
 
 // -- trace control -----------------------------------------------------------
@@ -111,8 +119,12 @@ export async function start() {
 }
 
 export async function stop() {
-  await call("Stop");
-  set({ running: false, paused: false, status: "Idle" });
+  try {
+    await call("Stop");
+  } finally {
+    // Clear running even if Stop rejects, or the button sticks on "Stop".
+    set({ running: false, paused: false, status: "Idle" });
+  }
 }
 
 export function toggleTrace() {
@@ -121,7 +133,11 @@ export function toggleTrace() {
 
 export async function togglePause() {
   const paused = get(store).paused;
-  await call(paused ? "Resume" : "Pause");
+  try {
+    await call(paused ? "Resume" : "Pause");
+  } catch {
+    return; // backend state unchanged — leave the UI as it was
+  }
   const next = !paused;
   store.update((s) => ({
     ...s,
@@ -132,7 +148,11 @@ export async function togglePause() {
 
 export async function setDestination(ip) {
   if (!ip) return;
-  await call("SetTarget", ip);
+  try {
+    await call("SetTarget", ip);
+  } catch {
+    return; // don't move the target box if the backend didn't retarget
+  }
   store.update((s) => ({
     ...s,
     target: ip,
