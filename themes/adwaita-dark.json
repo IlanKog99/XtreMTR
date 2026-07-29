@@ -1,0 +1,5 @@
+{"name":"Adwaita Dark","variant":"dark","colors":{
+  "window_bg":"#242424","view_bg":"#1e1e1e","headerbar_bg":"#303030","raised_bg":"#2a2a2a",
+  "alt_row":"#262626","border":"#3d3d3d","text":"#ffffff","text_dim":"#b0b0b0",
+  "accent":"#1c71d8","accent_hover":"#3584e4","accent_text":"#ffffff",
+  "destructive":"#e8626b","warning":"#d5b209","success":"#33d17a"}}
