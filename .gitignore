@@ -1,4 +1,6 @@
 settings.json
 node_modules/
-frontend/dist/
 *.exe
+
+# frontend/dist IS committed on purpose: the app runs via `go run` only (never npm),
+# so the embedded build must be present in a fresh checkout.
