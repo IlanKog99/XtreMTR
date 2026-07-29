@@ -14,12 +14,12 @@ var assets embed.FS
 func main() {
 	app := NewApp()
 	_ = wails.Run(&options.App{
-		Title:       "Go-TR",
-		Width:       900,
-		Height:      600,
-		AssetServer: &assetserver.Options{Assets: assets},
-		OnStartup:   app.startup,
-		OnShutdown:  app.shutdown,
-		Bind:        []interface{}{app},
+		Title:         "Go-TR",
+		Width:         900,
+		Height:        600,
+		AssetServer:   &assetserver.Options{Assets: assets},
+		OnStartup:     app.startup,
+		OnBeforeClose: app.beforeClose,
+		Bind:          []interface{}{app},
 	})
 }

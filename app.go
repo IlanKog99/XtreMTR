@@ -53,13 +53,18 @@ func (a *App) startup(ctx context.Context) {
 	a.prober, a.probeErr = probe.New()
 	// Resolve is always injected; the engine only calls it when cfg.ResolveDNS.
 	a.eng = engine.New(a.prober, netutil.Resolve)
+	if w := a.set.Window; w.Width > 0 && w.Height > 0 {
+		runtime.WindowSetSize(ctx, w.Width, w.Height)
+	}
 	if w := a.set.Window; w.X >= 0 && w.Y >= 0 {
 		runtime.WindowSetPosition(ctx, w.X, w.Y)
 	}
 }
 
-// shutdown persists the final window geometry into settings.
-func (a *App) shutdown(ctx context.Context) {
+// beforeClose captures the live window geometry into settings while the window
+// still exists. OnShutdown fires after the HWND is destroyed (0,0,0,0), so this
+// must run as OnBeforeClose. Returning false lets the close proceed.
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 	w, h := runtime.WindowGetSize(ctx)
 	x, y := runtime.WindowGetPosition(ctx)
 	a.mu.Lock()
@@ -67,6 +72,7 @@ func (a *App) shutdown(ctx context.Context) {
 	saved, dir := a.set, a.dir
 	a.mu.Unlock()
 	_ = saved.Save(dir)
+	return false
 }
 
 // Start resolves target to an IPv4 destination and launches the sweep plus the
@@ -81,16 +87,18 @@ func (a *App) Start(target string) error {
 		runtime.EventsEmit(a.ctx, "error", err.Error())
 		return err
 	}
+	// Engine-start and ticker-start are atomic under a.mu so a concurrent Stop
+	// (SetTarget does Stop->Start on its own goroutine) can't land between them
+	// and leave the ticker emitting on a stopped engine.
 	a.mu.Lock()
 	a.target = target
-	cfg := configFrom(a.set)
-	a.mu.Unlock()
-
-	if err := a.eng.Start(dst, cfg); err != nil {
+	if err := a.eng.Start(dst, configFrom(a.set)); err != nil {
+		a.mu.Unlock()
 		runtime.EventsEmit(a.ctx, "error", err.Error())
 		return err
 	}
-	a.startTicker()
+	a.startTicker() // caller already holds a.mu
+	a.mu.Unlock()
 	return nil
 }
 
@@ -102,8 +110,8 @@ func (a *App) Stop() {
 		close(a.stop)
 		a.stop = nil
 	}
-	a.mu.Unlock()
 	a.eng.Stop()
+	a.mu.Unlock()
 	runtime.EventsEmit(a.ctx, "hops", a.snapshotPayload())
 }
 
@@ -221,16 +229,14 @@ func (a *App) GetTheme(key string) map[string]any {
 
 func (a *App) themesDir() string { return filepath.Join(a.dir, "themes") }
 
-// startTicker spawns the snapshot loop; it is a no-op if one is already running.
+// startTicker spawns the snapshot loop. The caller must hold a.mu; it is a
+// no-op if a ticker is already running.
 func (a *App) startTicker() {
-	a.mu.Lock()
 	if a.stop != nil {
-		a.mu.Unlock()
 		return
 	}
 	stop := make(chan struct{})
 	a.stop = stop
-	a.mu.Unlock()
 
 	go func() {
 		t := time.NewTicker(snapshotInterval)
@@ -240,7 +246,14 @@ func (a *App) startTicker() {
 			case <-stop:
 				return
 			case <-t.C:
-				runtime.EventsEmit(a.ctx, "hops", a.snapshotPayload())
+				// Re-check so a just-closed stop wins the race and we never
+				// emit after Stop.
+				select {
+				case <-stop:
+					return
+				default:
+					runtime.EventsEmit(a.ctx, "hops", a.snapshotPayload())
+				}
 			}
 		}
 	}()
