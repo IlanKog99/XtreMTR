@@ -104,7 +104,6 @@ Go-TR/
     netutil/         reverse-DNS helper
   themes/            six .json themes
   frontend/          the Svelte UI (dist/ is the embedded, pre-built bundle)
-  docs/              design spec and implementation plan
   settings.json      written on close — not shipped, created on first run
 ```
 
