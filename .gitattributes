@@ -1,0 +1,2 @@
+# The Svelte UI's built bundle is generated — keep it out of language stats.
+go/frontend/dist/** linguist-generated=true

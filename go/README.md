@@ -28,6 +28,10 @@ go run -tags desktop,production .
 looking for a live dev server. Run it from inside `Go-TR` (that is where `go.mod` lives);
 `go run ./Go-TR` from the parent folder will not work.
 
+To launch with **no console window**, double-click **`Go-TR.vbs`** (or point a shortcut at it via
+`wscript.exe`) — it runs the `go run` above hidden. `go run` itself is a console program, so
+starting it any other way flashes a shell window even though the app is GUI-only.
+
 Type a hostname or IP address and press **Start**.
 
 **Pause** holds the trace without resetting anything — counters keep their values and continue
