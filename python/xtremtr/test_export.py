@@ -99,6 +99,51 @@ def test_export_serialize_dispatches_every_format():
         assert fmt in EXTENSIONS, fmt
 
 
+def test_export_folds_a_note_into_the_host_cell():
+    from .engine import HopStats
+    from .export import _row
+    h = HopStats(ttl=2)
+    h.record(4.0, "10.0.0.1", "host unreachable")
+    assert h.note == "host unreachable"
+    row = _row(h)
+    assert row[1] == "10.0.0.1 (host unreachable)", row[1]
+    # The reason travels only in the Host cell; ip/host themselves stay clean.
+    assert h.ip == "10.0.0.1" and h.host is None
+
+
+def test_export_json_carries_the_note_field():
+    import json
+    from .engine import HopStats
+    from .export import to_json
+    a = HopStats(ttl=1)
+    a.record(1.0, "10.0.0.1")                 # clean hop: note is empty
+    b = HopStats(ttl=2)
+    b.record(4.0, "10.0.0.2", "no route")     # a responding unreachable
+    doc = json.loads(to_json("9.9.9.9", [a, b]))
+    assert doc["hops"][0]["note"] == "", doc["hops"][0]
+    assert doc["hops"][1]["note"] == "no route", doc["hops"][1]
+
+
+def test_export_excludes_the_destination_placeholder_from_every_format():
+    import csv
+    import io
+    import json
+    from .engine import HopStats
+    from .export import serialize
+    real = HopStats(ttl=1)
+    real.record(1.0, "10.0.0.1")
+    placeholder = HopStats(ttl=0, ip="9.9.9.9", note="no response")
+    hops = [real, placeholder]
+
+    csv_rows = list(csv.reader(io.StringIO(serialize("csv", "9.9.9.9", hops))))
+    assert len(csv_rows) == 2, csv_rows                      # header + one real hop
+    doc = json.loads(serialize("json", "9.9.9.9", hops))
+    assert [h["ttl"] for h in doc["hops"]] == [1], doc["hops"]
+    for fmt in ("text", "html"):
+        out = serialize(fmt, "9.9.9.9", hops)
+        assert "no response" not in out, fmt
+
+
 def test_export_handles_no_hops():
     import csv
     import io
@@ -110,6 +155,25 @@ def test_export_handles_no_hops():
     assert json.loads(serialize("json", "8.8.8.8", []))["hops"] == []
     html = serialize("html", "8.8.8.8", [])
     assert "<table" in html and "</table>" in html
+
+
+def test_export_keeps_dest_row_drops_placeholder():
+    # The empty "no response" placeholder (ttl 0, sent 0) is excluded; the tcp/udp
+    # destination row (ttl 0 with real data) is kept and its "#" is blank.
+    from .export import _measured, _row
+    from .engine import HopStats
+    real = HopStats(ttl=1)
+    real.record(1.0, "10.0.0.1")
+    placeholder = HopStats(ttl=0, ip="8.8.8.8", note="no response")
+    dest = HopStats(ttl=0)
+    for _ in range(5):
+        dest.record(21.3, "8.8.8.8", "tcp :443 open")
+
+    assert _measured([real, placeholder]) == [real]
+    assert _measured([real, dest]) == [real, dest]
+    row = _row(dest)
+    assert row[0] == "", row
+    assert row[1] == "8.8.8.8 (tcp :443 open)", row
 
 
 if __name__ == "__main__":

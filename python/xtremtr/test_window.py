@@ -13,6 +13,7 @@ _CONFIG = tempfile.TemporaryDirectory()
 
 def _window(**kw):
     from .engine import TraceEngine
+    from .probe import DestResult
     from .settings import Settings
     from .window import MainWindow
     _app()
@@ -22,6 +23,9 @@ def _window(**kw):
         resolve_fn=lambda ip: None,
         lookup_fn=lambda h: "9.9.9.9",
         preflight_fn=lambda: None,  # real preflight() requires Windows
+        # A canned dest probe so a tcp/udp trace never opens a real socket in tests.
+        dest_probe_fn=lambda target, port, proto, t: DestResult(True, 1.0,
+                                                                f"{proto} :{port} open"),
     )
     window = MainWindow(settings, engine)
     window.settings_path = Path(_CONFIG.name) / "settings.ini"
@@ -557,6 +561,144 @@ def test_window_saves_settings_on_close():
         w.apply_theme("nord")
         w.close()
         assert Settings.load(path).theme == "nord"
+
+
+def test_window_protocol_combo_lists_icmp_tcp_udp():
+    w = _window()
+    combo = w.protocol_combo
+    data = [combo.itemData(i) for i in range(combo.count())]
+    assert data == ["icmp", "tcp", "udp"], data
+    w.close()
+
+
+def test_window_shows_the_stored_protocol_and_port():
+    w = _window(protocol="udp", port=8443)
+    assert w.protocol_combo.currentData() == "udp", w.protocol_combo.currentData()
+    assert w.port_entry.value() == 8443, w.port_entry.value()
+    # udp/tcp reveal the port field; isVisibleTo ignores whether the window is shown.
+    assert w.port_entry.isVisibleTo(w.headerbar) is True
+    w.close()
+
+
+def test_window_port_field_follows_the_protocol():
+    w = _window(protocol="icmp")
+    assert w.port_entry.isVisibleTo(w.headerbar) is False, "hidden for icmp"
+    w.protocol_combo.setCurrentIndex(w.protocol_combo.findData("tcp"))
+    assert w.settings.protocol == "tcp", w.settings.protocol
+    assert w.port_entry.isVisibleTo(w.headerbar) is True, "shown for tcp"
+    w.protocol_combo.setCurrentIndex(w.protocol_combo.findData("icmp"))
+    assert w.settings.protocol == "icmp", w.settings.protocol
+    assert w.port_entry.isVisibleTo(w.headerbar) is False, "hidden again for icmp"
+    w.close()
+
+
+def test_window_port_field_writes_through_to_settings():
+    w = _window(protocol="tcp", port=443)
+    w.port_entry.setValue(8080)
+    assert w.settings.port == 8080, w.settings.port
+    w.port_entry.setValue(99999)   # out of range: the spin box clamps to 65535
+    assert w.settings.port == 65535, w.settings.port
+    w.close()
+
+
+def test_window_saves_protocol_and_port_on_close():
+    from .settings import Settings
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "settings.ini"
+        w = _window()
+        w.settings_path = path
+        w.protocol_combo.setCurrentIndex(w.protocol_combo.findData("udp"))
+        w.port_entry.setValue(53)
+        w.close()
+        again = Settings.load(path)
+    assert again.protocol == "udp", again.protocol
+    assert again.port == 53, again.port
+
+
+def test_window_disables_protocol_and_port_while_running():
+    w = _window(protocol="tcp")
+    w.target_entry.setText("9.9.9.9")
+    w.primary_button.click()   # start
+    try:
+        assert w.protocol_combo.isEnabled() is False
+        assert w.port_entry.isEnabled() is False
+    finally:
+        w.primary_button.click()   # stop
+    assert w.protocol_combo.isEnabled() is True
+    assert w.port_entry.isEnabled() is True
+    w.close()
+
+
+def test_window_headerbar_renders_with_the_protocol_controls():
+    w = _window(protocol="tcp", port=443)
+    w.resize(980, 620)
+    pixmap = w.grab()
+    assert pixmap.width() == 980 and pixmap.height() == 620
+    # both controls live in the top bar, beside the target field
+    assert w.protocol_combo.parent() is w.headerbar
+    assert w.port_entry.parent() is w.headerbar
+    w.close()
+
+
+def test_window_settings_button_shows_a_gear_and_has_no_menu():
+    # A gear, not a hamburger, and no popup menu - it opens Preferences directly.
+    w = _window()
+    assert w.settings_button.text() == "⚙", w.settings_button.text()
+    assert w.settings_button.menu() is None, "settings must open the dialog, not a menu"
+    w.close()
+
+
+def test_window_settings_button_opens_preferences_directly():
+    # exec() spins its own event loop, so peek from inside it and close. Click the
+    # button (not open_preferences()) so a mis-wired connect fails.
+    from PySide6.QtCore import QTimer
+    from .prefs import PreferencesDialog
+    w = _window()
+    seen = {}
+
+    def peek():
+        dlg = next(iter(w.findChildren(PreferencesDialog)), None)
+        seen["opened"] = dlg is not None
+        if dlg is not None:
+            dlg.reject()
+
+    QTimer.singleShot(0, peek)
+    w.settings_button.click()
+    assert seen.get("opened") is True, "clicking settings did not open Preferences"
+    w.close()
+
+
+def test_window_target_and_dest_action_freeze_while_paused():
+    # A paused trace keeps probing the OLD destination, so the target field and the
+    # 'Set as destination' hop action must both grey out while held, and come back
+    # on resume or stop.
+    w = _window()
+    dest_action = w.table.set_destination_action
+    assert w.target_entry.isEnabled() is True
+    assert dest_action.isEnabled() is True
+
+    _start(w)
+    assert w.engine.is_running() is True
+    assert w.target_entry.isEnabled() is True, "running but not paused: still editable"
+    assert dest_action.isEnabled() is True
+
+    w.pause_button.click()
+    assert w.engine.is_paused() is True
+    assert w.target_entry.isEnabled() is False, "a paused trace must not be retargeted"
+    assert dest_action.isEnabled() is False
+
+    w.pause_button.click()  # resume
+    assert w.engine.is_paused() is False
+    assert w.target_entry.isEnabled() is True
+    assert dest_action.isEnabled() is True
+
+    w.pause_button.click()     # pause again
+    assert w.target_entry.isEnabled() is False
+    w.primary_button.click()   # stop while paused
+    assert w.engine.is_running() is False
+    assert w.target_entry.isEnabled() is True, "stop must re-enable the target"
+    assert dest_action.isEnabled() is True
+    w.close()
 
 
 if __name__ == "__main__":

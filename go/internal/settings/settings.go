@@ -21,6 +21,8 @@ type Settings struct {
 	PacketSize    int
 	TimeoutMs     int
 	ResolveDNS    bool
+	Protocol      string // "icmp" (default), "tcp", or "udp" for the destination probe
+	Port          int    // destination port, only used for tcp/udp
 	Theme         string
 	Layout        string
 	DefaultFormat string
@@ -31,6 +33,12 @@ var validLayouts = map[string]bool{
 	"full-bleed": true,
 	"boxed-card": true,
 	"sidebar":    true,
+}
+
+var validProtocols = map[string]bool{
+	"icmp": true,
+	"tcp":  true,
+	"udp":  true,
 }
 
 var validFormats = map[string]bool{
@@ -50,6 +58,8 @@ func Defaults() Settings {
 		PacketSize:    64,
 		TimeoutMs:     1000,
 		ResolveDNS:    true,
+		Protocol:      "icmp",
+		Port:          443,
 		Theme:         "adwaita-dark",
 		Layout:        "full-bleed",
 		DefaultFormat: "csv",
@@ -66,6 +76,13 @@ func (s Settings) Clamped() Settings {
 	s.MaxHops = clamp(s.MaxHops, 1, 64)
 	s.PacketSize = clamp(s.PacketSize, 32, 1472)
 	s.TimeoutMs = clamp(s.TimeoutMs, 100, 5000)
+	if !validProtocols[s.Protocol] {
+		s.Protocol = "icmp"
+	}
+	if s.Port == 0 { // unset (missing from an old settings file) → default
+		s.Port = 443
+	}
+	s.Port = clamp(s.Port, 1, 65535)
 	if !validLayouts[s.Layout] {
 		s.Layout = "full-bleed"
 	}

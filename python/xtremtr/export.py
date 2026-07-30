@@ -17,10 +17,18 @@ def _ms(value: float | None) -> str:
     return "" if value is None else f"{value:.1f}"
 
 
+def _measured(hops):
+    """Drop the "no response" placeholder - the only ttl==0 row, and it carries no
+    probes. The tcp/udp destination row is numbered (its ICMP hop, or one past the
+    last answered hop), so it is a normal row and always kept."""
+    return [h for h in hops if not (h.ttl == 0 and h.sent == 0)]
+
+
 def _row(hop) -> list[str]:
+    # The appended tcp/udp destination row has ttl 0 (no hop number): its "#" is blank.
     return [
-        str(hop.ttl),
-        hop.label,
+        "" if hop.ttl == 0 else str(hop.ttl),
+        hop.label + (f" ({hop.note})" if hop.note else ""),
         f"{hop.loss_pct:.1f}",
         str(hop.sent),
         str(hop.recv),
@@ -32,7 +40,7 @@ def _row(hop) -> list[str]:
 
 
 def to_text(target: str, hops) -> str:
-    rows = [list(COLUMNS)] + [_row(h) for h in hops]
+    rows = [list(COLUMNS)] + [_row(h) for h in _measured(hops)]
     widths = [max(len(r[i]) for r in rows) for i in range(len(COLUMNS))]
     lines = [f"XtreMTR trace to {target}", ""]
     for index, row in enumerate(rows):
@@ -46,7 +54,7 @@ def to_csv(target: str, hops) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(COLUMNS)
-    for hop in hops:
+    for hop in _measured(hops):
         writer.writerow(_row(hop))
     return buf.getvalue()
 
@@ -59,6 +67,7 @@ def to_json(target: str, hops) -> str:
                 "ttl": h.ttl,
                 "ip": h.ip,
                 "host": h.host,
+                "note": h.note,
                 "sent": h.sent,
                 "recv": h.recv,
                 "loss_pct": round(h.loss_pct, 4),
@@ -67,7 +76,7 @@ def to_json(target: str, hops) -> str:
                 "best": None if h.best is None else round(h.best, 4),
                 "worst": None if h.worst is None else round(h.worst, 4),
             }
-            for h in hops
+            for h in _measured(hops)
         ],
     }
     return json.dumps(doc, indent=2) + "\n"
@@ -77,7 +86,7 @@ def to_html(target: str, hops) -> str:
     head = "".join(f"<th>{escape(c)}</th>" for c in COLUMNS)
     body = "".join(
         "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in _row(h)) + "</tr>"
-        for h in hops
+        for h in _measured(hops)
     )
     return (
         "<!doctype html>\n<html><head><meta charset='utf-8'>"

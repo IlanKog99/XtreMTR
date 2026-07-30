@@ -32,11 +32,21 @@ func ms(v *float64) string {
 	return fmt.Sprintf("%.1f", *v)
 }
 
-// Row renders one hop as the nine COLUMNS cells.
+// Row renders one hop as the nine COLUMNS cells. An unreachable hop's reason is
+// folded into the Host cell (e.g. "10.0.0.1 (no route)") so exports carry it too.
+// The appended tcp/udp destination row has TTL 0 (no hop number): its "#" is blank.
 func Row(h engine.HopStats) []string {
+	label := h.Label()
+	if h.Note != "" {
+		label += " (" + h.Note + ")"
+	}
+	num := ""
+	if h.TTL >= 1 {
+		num = strconv.Itoa(h.TTL)
+	}
 	return []string{
-		strconv.Itoa(h.TTL),
-		h.Label(),
+		num,
+		label,
 		fmt.Sprintf("%.1f", h.LossPct()),
 		strconv.Itoa(h.Sent),
 		strconv.Itoa(h.Recv),
@@ -45,6 +55,20 @@ func Row(h engine.HopStats) []string {
 		ms(h.Best),
 		ms(h.Worst),
 	}
+}
+
+// measured drops the "no response" placeholder — the only TTL-0 row, and it carries
+// no probes. The tcp/udp destination row is numbered (its ICMP hop, or one past the
+// last answered hop), so it is a normal row and always kept.
+func measured(hops []engine.HopStats) []engine.HopStats {
+	out := make([]engine.HopStats, 0, len(hops))
+	for _, h := range hops {
+		if h.TTL == 0 && h.Sent == 0 {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 // ToCSV renders the hop table as CSV: header row, then one row per hop.
@@ -118,6 +142,7 @@ type jsonHop struct {
 	TTL     int     `json:"ttl"`
 	IP      any     `json:"ip"`
 	Host    any     `json:"host"`
+	Note    string  `json:"note"`
 	Sent    int     `json:"sent"`
 	Recv    int     `json:"recv"`
 	LossPct float64 `json:"loss_pct"`
@@ -135,6 +160,7 @@ func ToJSON(target string, hops []engine.HopStats) string {
 			TTL:     h.TTL,
 			IP:      strOrNull(h.IP),
 			Host:    strOrNull(h.Host),
+			Note:    h.Note,
 			Sent:    h.Sent,
 			Recv:    h.Recv,
 			LossPct: round4(h.LossPct()),
@@ -188,6 +214,7 @@ func ToHTML(target string, hops []engine.HopStats) string {
 
 // Serialize dispatches to the renderer named by format, or errors if unknown.
 func Serialize(format, target string, hops []engine.HopStats) (string, error) {
+	hops = measured(hops) // drop the live-only "no response" placeholder
 	switch format {
 	case "csv":
 		return ToCSV(target, hops), nil

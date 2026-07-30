@@ -14,6 +14,14 @@ export const FORMATS = [
   ["text", "Plain text"],
 ];
 
+// Destination-probe protocols, in selector order, with their labels. tcp/udp
+// probe the target on a port; icmp is the default per-hop echo.
+export const PROTOCOLS = [
+  ["icmp", "ICMP"],
+  ["tcp", "TCP"],
+  ["udp", "UDP"],
+];
+
 // Layout keys with their labels for the preferences picker.
 export const LAYOUT_OPTIONS = [
   ["full-bleed", "Full-bleed table"],
@@ -44,9 +52,14 @@ const set = (patch) => store.update((s) => ({ ...s, ...patch }));
 // render as "" here, matching the export renderer, not the display "—".
 const fmtCell = (v) => (v == null ? "" : v.toFixed(1));
 export function hopRow(hop) {
+  // Fold the reason into the host cell, matching the Go export Row().
+  const label = hop.note ? `${hop.label} (${hop.note})` : hop.label;
+  if (hop.pending) {
+    return ["", label, "", "", "", "", "", "", ""].join("\t");
+  }
   return [
     String(hop.ttl),
-    hop.label,
+    label,
     hop.loss_pct.toFixed(1),
     String(hop.sent),
     String(hop.recv),
@@ -147,7 +160,7 @@ export async function togglePause() {
 }
 
 export async function setDestination(ip) {
-  if (!ip) return;
+  if (!ip || get(store).paused) return; // no retargeting while paused (also blocked backend-side)
   try {
     await call("SetTarget", ip);
   } catch {

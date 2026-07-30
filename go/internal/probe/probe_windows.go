@@ -96,10 +96,10 @@ func (p *winProber) Probe(dst [4]byte, ttl, payloadSize int, timeout time.Durati
 
 	r := (*icmpEchoReply)(unsafe.Pointer(&reply[0]))
 	a := r.Address
-	return Reply{
-		Addr:  net.IP{byte(a), byte(a >> 8), byte(a >> 16), byte(a >> 24)}.String(),
-		RTTms: float64(r.RoundTripTime),
-		OK:    r.Status == IP_SUCCESS || r.Status == IP_TTL_EXPIRED_TRANSIT,
-		Final: r.Status == IP_SUCCESS,
+	addr := ""
+	if a != 0 { // 0 == an untouched (zeroed) Address field, i.e. no responder
+		addr = net.IP{byte(a), byte(a >> 8), byte(a >> 16), byte(a >> 24)}.String()
 	}
+	dest := net.IP{dst[0], dst[1], dst[2], dst[3]}.String()
+	return classify(r.Status, addr, dest, float64(r.RoundTripTime))
 }

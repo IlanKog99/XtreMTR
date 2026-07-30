@@ -120,8 +120,12 @@ func (a *App) Resume()        { a.eng.Resume() }
 func (a *App) IsPaused() bool { return a.eng.IsPaused() }
 
 // SetTarget mirrors XtreMTR's _set_destination: adopt ip as the destination,
-// restarting the sweep in place when one is already running.
+// restarting the sweep in place when one is already running. Blocked while paused
+// (defence in depth behind the disabled UI) so a paused run keeps its destination.
 func (a *App) SetTarget(ip string) error {
+	if a.eng.IsPaused() {
+		return nil
+	}
 	if a.eng.IsRunning() {
 		a.Stop()
 		return a.Start(ip)
@@ -266,6 +270,8 @@ type hopView struct {
 	IP      string   `json:"ip"`
 	Host    string   `json:"host"`
 	Label   string   `json:"label"`
+	Note    string   `json:"note"`    // unreachable reason, or "no response" on the placeholder
+	Pending bool     `json:"pending"` // the destination placeholder row (ttl 0): render dashes, no stats
 	LossPct float64  `json:"loss_pct"`
 	Sent    int      `json:"sent"`
 	Recv    int      `json:"recv"`
@@ -298,6 +304,10 @@ func buildPayload(target string, hops []engine.HopStats) hopsPayload {
 			IP:      h.IP,
 			Host:    h.Host,
 			Label:   h.Label(),
+			Note:    h.Note,
+			// Only the no-data placeholder (ttl 0, never probed) renders dashes; a
+			// tcp/udp destination row is ttl 0 too but carries real Sent/rtt.
+			Pending: h.TTL == 0 && h.Sent == 0,
 			LossPct: h.LossPct(),
 			Sent:    h.Sent,
 			Recv:    h.Recv,
@@ -319,6 +329,8 @@ func configFrom(s settings.Settings) engine.Config {
 		PacketSize: s.PacketSize,
 		Timeout:    time.Duration(s.TimeoutMs) * time.Millisecond,
 		ResolveDNS: s.ResolveDNS,
+		Protocol:   s.Protocol,
+		Port:       s.Port,
 	}
 }
 

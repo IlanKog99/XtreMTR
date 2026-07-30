@@ -14,13 +14,30 @@ import socket
 import struct
 import sys
 import threading
+import time
 from dataclasses import dataclass
 
 IS_WINDOWS = sys.platform == "win32"
 
 IP_SUCCESS = 0
+IP_DEST_NET_UNREACHABLE = 11002
+IP_DEST_HOST_UNREACHABLE = 11003
+IP_DEST_PROT_UNREACHABLE = 11004
+IP_DEST_PORT_UNREACHABLE = 11005
 IP_REQ_TIMED_OUT = 11010
 IP_TTL_EXPIRED_TRANSIT = 11013
+
+# An ICMP Destination Unreachable is a *responding* hop that reports why it could not
+# forward the probe. It may come from the target itself or from a mid-path router, so
+# the probe does not call it "reached" - the engine decides that by comparing the
+# responder to the target IP. Each code maps to a short reason shown beside the hop.
+_REASON = {
+    IP_DEST_NET_UNREACHABLE: "no route",
+    IP_DEST_HOST_UNREACHABLE: "host unreachable",
+    IP_DEST_PROT_UNREACHABLE: "protocol unreachable",
+    IP_DEST_PORT_UNREACHABLE: "port unreachable",
+}
+_DEST_UNREACHABLE = frozenset(_REASON)
 
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
@@ -35,6 +52,7 @@ class ProbeResult:
     rtt_ms: float | None
     from_ip: str | None
     reached: bool  # True only when the destination itself answered
+    reason: str = ""  # non-empty for a Destination Unreachable responder
 
 
 class _IP_OPTION_INFORMATION(ctypes.Structure):
@@ -160,6 +178,11 @@ def send_echo(dest_ip: str, ttl: int, timeout_ms: int, size: int) -> ProbeResult
     from_ip = _to_ip(int(reply.Address))
     if status == IP_SUCCESS:
         return ProbeResult(status, float(reply.RoundTripTime), from_ip or dest_ip, True)
+    if status in _DEST_UNREACHABLE and from_ip:
+        # A responding hop that could not forward the probe. reached=False: only the
+        # engine can tell whether this responder is the target, so a mid-path
+        # unreachable must not latch the final hop. Carry the reason for the display.
+        return ProbeResult(status, float(reply.RoundTripTime), from_ip, False, _REASON[status])
     if status == IP_TTL_EXPIRED_TRANSIT and from_ip:
         return ProbeResult(status, float(reply.RoundTripTime), from_ip, False)
     return ProbeResult(status, None, None, False)
@@ -171,3 +194,77 @@ def close_thread_handle() -> None:
     if handle is not None and IS_WINDOWS:
         _icmp.IcmpCloseHandle(handle)
     _tls.handle = None
+
+
+# -- destination probe (no admin, cross-platform) --------------------------
+#
+# ICMP discovers the path; tcp/udp mode adds a plain-socket probe of the target
+# itself on the chosen port. A connect/datagram needs no raw socket, so no admin.
+# "ok" means the host gave a definitive answer (open OR closed) - that counts as a
+# received reply with a real rtt. "filtered"/"no response" is a lost probe.
+
+
+@dataclass(frozen=True)
+class DestResult:
+    ok: bool                 # reached: the host answered (open|closed)
+    rtt_ms: float | None     # set only when ok; a miss carries no timing
+    note: str                # e.g. "tcp :443 open"
+
+
+def _classify_dest(proto: str, port: int, refused: bool, timed_out: bool,
+                   got_data: bool) -> DestResult:
+    """Pure map from a socket outcome to (reached?, note). rtt is timed by the caller,
+    so this stays testable off-network. `timed_out` is unused for udp (silence is the
+    default there) but kept in the signature to mirror Go's classifyDest."""
+    if proto == "tcp":
+        if refused:
+            return DestResult(True, None, f"tcp :{port} closed")
+        if timed_out:
+            return DestResult(False, None, f"tcp :{port} filtered")
+        return DestResult(True, None, f"tcp :{port} open")
+    # udp
+    if refused:
+        return DestResult(True, None, f"udp :{port} closed")
+    if got_data:
+        return DestResult(True, None, f"udp :{port} open")
+    return DestResult(False, None, f"udp :{port} no response")
+
+
+def probe_dest(target: str, port: int, proto: str, timeout_ms: int) -> DestResult:
+    """Probe target:port once via proto ("tcp"|"udp"). Never raises on network failure."""
+    proto = proto.lower()
+    timeout = max(0.001, timeout_ms / 1000.0)
+    refused = timed_out = got_data = False
+    started = time.monotonic()
+    family = socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM
+    sock = socket.socket(socket.AF_INET, family)
+    sock.settimeout(timeout)
+    try:
+        sock.connect((target, port))
+        if proto == "udp":
+            # An empty datagram, then wait: data back = open, ICMP port-unreachable
+            # surfaces as ECONNREFUSED on send/recv = closed, silence = no response.
+            sock.send(b"\x00")
+            sock.recv(1024)
+            got_data = True
+    except (socket.timeout, TimeoutError):
+        timed_out = True
+    except ConnectionRefusedError:
+        refused = True
+    except ConnectionResetError:
+        # A closed UDP port's ICMP port-unreachable surfaces as ECONNREFUSED on
+        # Linux but ECONNRESET on Windows (the deploy target). Count it as closed
+        # for udp; a TCP reset is not a clean "closed", so treat that as filtered.
+        if proto == "udp":
+            refused = True
+        else:
+            timed_out = True
+    except OSError:
+        # Unreachable / network down etc.: treat as a lost probe (filtered/no response).
+        timed_out = True
+    finally:
+        sock.close()
+
+    result = _classify_dest(proto, port, refused, timed_out, got_data)
+    rtt = (time.monotonic() - started) * 1000.0 if result.ok else None
+    return DestResult(result.ok, rtt, result.note)

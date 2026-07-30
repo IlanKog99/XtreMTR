@@ -117,5 +117,54 @@ def test_prefs_writes_through_the_default_export_format():
     d.close()
 
 
+def test_prefs_resolve_dns_label_reads_resolve_dns():
+    d = _prefs()
+    assert d.resolve_dns.text() == "Resolve DNS", d.resolve_dns.text()
+    d.close()
+
+
+def test_prefs_offers_save_and_cancel_not_close():
+    from PySide6.QtWidgets import QDialogButtonBox
+    d = _prefs()
+    box = d.findChild(QDialogButtonBox)
+    assert box.button(QDialogButtonBox.Save) is not None, "Save button missing"
+    assert box.button(QDialogButtonBox.Cancel) is not None, "Cancel button missing"
+    assert box.button(QDialogButtonBox.Close) is None, "Close button should be gone"
+    d.close()
+
+
+def test_prefs_save_keeps_the_edits():
+    d = _prefs(interval=1.0, theme="adwaita-dark")
+    d.interval.setValue(0.4)
+    d.theme_combo.setCurrentIndex(d.theme_combo.findData("nord"))
+    d.accept()   # Save
+    assert d.settings.interval == 0.4, d.settings.interval
+    assert d.settings.theme == "nord", d.settings.theme
+
+
+def test_prefs_cancel_reverts_edits_and_the_live_preview():
+    d = _prefs(interval=1.0, theme="adwaita-dark", layout="full-bleed")
+    themes, layouts = [], []
+    d.theme_changed.connect(themes.append)
+    d.layout_changed.connect(layouts.append)
+
+    d.interval.setValue(0.4)
+    d.theme_combo.setCurrentIndex(d.theme_combo.findData("nord"))
+    d.layout_combo.setCurrentIndex(d.layout_combo.findData("sidebar"))
+    # Edits are live until Cancel - that is what has to be rolled back.
+    assert d.settings.interval == 0.4
+    assert d.settings.theme == "nord"
+    assert d.settings.layout == "sidebar"
+
+    d.reject()   # Cancel
+
+    assert d.settings.interval == 1.0, d.settings.interval
+    assert d.settings.theme == "adwaita-dark", d.settings.theme
+    assert d.settings.layout == "full-bleed", d.settings.layout
+    # The window is told to re-apply the originals, undoing the live preview.
+    assert themes[-1] == "adwaita-dark", themes
+    assert layouts[-1] == "full-bleed", layouts
+
+
 if __name__ == "__main__":
     sys.exit(run_tests(dict(globals()), sys.argv))

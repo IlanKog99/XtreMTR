@@ -14,6 +14,8 @@ func TestDefaults(t *testing.T) {
 		PacketSize:    64,
 		TimeoutMs:     1000,
 		ResolveDNS:    true,
+		Protocol:      "icmp",
+		Port:          443,
 		Theme:         "adwaita-dark",
 		Layout:        "full-bleed",
 		DefaultFormat: "csv",
@@ -70,6 +72,31 @@ func TestClampEachBound(t *testing.T) {
 			in:   withTimeoutMs(0),
 			want: withTimeoutMs(100),
 		},
+		{
+			name: "port too high",
+			in:   withPort(99999),
+			want: withPort(65535),
+		},
+		{
+			name: "port unset defaults to 443",
+			in:   withPort(0),
+			want: withPort(443),
+		},
+		{
+			name: "port too low (but nonzero) clamps to 1",
+			in:   withPort(-5),
+			want: withPort(1),
+		},
+		{
+			name: "junk protocol falls back to icmp",
+			in:   withProtocol("garbage"),
+			want: withProtocol("icmp"),
+		},
+		{
+			name: "tcp protocol kept",
+			in:   withProtocol("tcp"),
+			want: withProtocol("tcp"),
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -102,6 +129,18 @@ func withPacketSize(v int) Settings {
 func withTimeoutMs(v int) Settings {
 	s := Defaults()
 	s.TimeoutMs = v
+	return s
+}
+
+func withPort(v int) Settings {
+	s := Defaults()
+	s.Port = v
+	return s
+}
+
+func withProtocol(v string) Settings {
+	s := Defaults()
+	s.Protocol = v
 	return s
 }
 

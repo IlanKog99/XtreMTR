@@ -1,44 +1,57 @@
 <script>
-  import { store, FORMATS, toggleTrace, togglePause, exportAs, setTarget, openPrefs } from "../lib/store.js";
-  import ContextMenu from "./ContextMenu.svelte";
+  import { store, PROTOCOLS, toggleTrace, togglePause, setTarget, openPrefs, updateSetting } from "../lib/store.js";
 
-  let menu = $state(null);
-
-  const defaultFormat = $derived($store.settings?.DefaultFormat ?? "csv");
+  const protocol = $derived($store.settings?.Protocol ?? "icmp");
 
   function onTargetKey(e) {
     if (e.key === "Enter") toggleTrace();
   }
 
-  function openExportMenu(x, y) {
-    menu = {
-      x,
-      y,
-      items: FORMATS.map(([key, label]) => ({
-        label: `Export as ${label}`,
-        onclick: () => exportAs(key),
-      })),
-    };
-  }
-
-  function onArrow(e) {
-    const r = e.currentTarget.getBoundingClientRect();
-    openExportMenu(r.left, r.bottom + 2);
-  }
-
-  function onExportContext(e) {
-    e.preventDefault();
-    openExportMenu(e.clientX, e.clientY);
+  // Persist the port, guarding against a blank/NaN/fractional field. Go binds
+  // Port as int: a non-integer (e.g. "443.5") fails json.Unmarshal before
+  // Clamped() runs, so truncate to an int here. Range is clamped backend-side.
+  function onPort(e) {
+    const v = Math.trunc(Number(e.currentTarget.value));
+    updateSetting("Port", Number.isFinite(v) && v > 0 ? v : 443);
   }
 </script>
 
 <header class="headerbar">
+  {#if $store.settings}
+    <select
+      class="input protocol"
+      aria-label="Probe protocol"
+      title="Destination probe: ICMP echo, or a TCP/UDP port check"
+      value={protocol}
+      onchange={(e) => updateSetting("Protocol", e.currentTarget.value)}
+    >
+      {#each PROTOCOLS as [key, label]}
+        <option value={key}>{label}</option>
+      {/each}
+    </select>
+
+    {#if protocol !== "icmp"}
+      <input
+        class="input port"
+        type="number"
+        min="1"
+        max="65535"
+        step="1"
+        aria-label="Destination port"
+        title="Destination port (1–65535)"
+        value={$store.settings.Port ?? 443}
+        onchange={onPort}
+      />
+    {/if}
+  {/if}
+
   <input
     class="input target"
     class:invalid={$store.invalidTarget}
     placeholder="Hostname or IP address"
     aria-label="Target host"
     value={$store.target}
+    disabled={$store.paused}
     oninput={(e) => setTarget(e.currentTarget.value)}
     onkeydown={onTargetKey}
   />
@@ -62,18 +75,7 @@
     {$store.paused ? "Continue" : "Pause"}
   </button>
 
-  <div class="export-split">
-    <button class="btn export-main" onclick={() => exportAs(defaultFormat)} oncontextmenu={onExportContext}>
-      Export
-    </button>
-    <button class="btn export-arrow" aria-label="Export format menu" onclick={onArrow}>▾</button>
-  </div>
-
   <button class="btn icon" aria-label="Preferences" title="Preferences" disabled={!$store.settings} onclick={openPrefs}>
     ⚙
   </button>
 </header>
-
-{#if menu}
-  <ContextMenu {...menu} onclose={() => (menu = null)} />
-{/if}

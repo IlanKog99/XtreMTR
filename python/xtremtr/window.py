@@ -5,9 +5,9 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QMainWindow, QMenu, QPushButton, QSpinBox, QToolButton, QVBoxLayout,
-    QWidget,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QMainWindow, QMenu, QPushButton, QSpinBox, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from . import APP_NAME, theme as theme_module
@@ -56,6 +56,26 @@ class MainWindow(QMainWindow):
         self.headerbar.setObjectName("Headerbar")
         self.headerbar.setFixedHeight(56)
 
+        # Protocol picks how the destination row is measured: icmp = the echo, tcp/udp =
+        # a probe of the target port. The path is always ICMP. The port field only
+        # matters for tcp/udp, so it is hidden for icmp.
+        self.protocol_combo = QComboBox()
+        self.protocol_combo.setAccessibleName("Protocol")
+        self.protocol_combo.setToolTip("Probe settings apply at the start of a trace.")
+        for text, key in (("ICMP", "icmp"), ("TCP", "tcp"), ("UDP", "udp")):
+            self.protocol_combo.addItem(text, key)
+        index = self.protocol_combo.findData(self.settings.protocol)
+        self.protocol_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.protocol_combo.currentIndexChanged.connect(self._on_protocol_changed)
+
+        self.port_entry = QSpinBox()
+        self.port_entry.setRange(1, 65535)  # trust-boundary validation, native to the widget
+        self.port_entry.setAccessibleName("Port")
+        self.port_entry.setToolTip("Probe settings apply at the start of a trace.")
+        self.port_entry.setValue(self.settings.port)
+        self.port_entry.valueChanged.connect(lambda v: setattr(self.settings, "port", v))
+        self.port_entry.setVisible(self.settings.protocol != "icmp")
+
         self.target_entry = QLineEdit()
         self.target_entry.setPlaceholderText("Hostname or IP address")
         self.target_entry.setAccessibleName("Target host")
@@ -75,27 +95,28 @@ class MainWindow(QMainWindow):
         self.pause_button.setEnabled(False)  # nothing to pause until a trace runs
         self.pause_button.clicked.connect(self.toggle_pause)
 
-        self.menu_button = QToolButton()
-        self.menu_button.setText("☰")
-        self.menu_button.setAccessibleName("Main menu")
-        self.menu_button.setPopupMode(QToolButton.InstantPopup)
-        menu = QMenu(self.menu_button)
-        prefs = QAction("Preferences", self)
-        prefs.triggered.connect(self.open_preferences)
-        menu.addAction(prefs)
-        menu.addSeparator()
-        quit_action = QAction("Quit", self)
-        quit_action.triggered.connect(self.close)
-        menu.addAction(quit_action)
-        self.menu_button.setMenu(menu)
+        # A gear that opens Preferences directly - no popup menu. Quit stays on the
+        # window's close button and the usual shortcuts, so it needs no entry here.
+        self.settings_button = QToolButton()
+        self.settings_button.setText("⚙")
+        self.settings_button.setAccessibleName("Preferences")
+        self.settings_button.setToolTip("Preferences")
+        self.settings_button.clicked.connect(self.open_preferences)
 
         layout = QHBoxLayout(self.headerbar)
         layout.setContentsMargins(14, 8, 14, 8)
         layout.setSpacing(10)
+        layout.addWidget(self.protocol_combo)
+        layout.addWidget(self.port_entry)
         layout.addWidget(self.target_entry, 1)
         layout.addWidget(self.primary_button)
         layout.addWidget(self.pause_button)
-        layout.addWidget(self.menu_button)
+        layout.addWidget(self.settings_button)
+
+    def _on_protocol_changed(self) -> None:
+        proto = self.protocol_combo.currentData()
+        self.settings.protocol = proto
+        self.port_entry.setVisible(proto != "icmp")  # icmp has no port
 
     def _build_statusbar(self) -> None:
         self.statusbar = QWidget()
@@ -270,6 +291,10 @@ class MainWindow(QMainWindow):
     # -- trace control -----------------------------------------------------
 
     def _set_destination(self, ip: str) -> None:
+        # Blocked while paused (defence in depth behind the disabled action) so a paused
+        # run keeps its destination, matching the Go SetTarget guard.
+        if self.engine.is_paused():
+            return
         # selectAll+insert rather than setText: setText wipes QLineEdit's undo stack, and
         # a mis-picked menu item would then destroy a hand-typed hostname for good.
         self.target_entry.selectAll()
@@ -336,11 +361,18 @@ class MainWindow(QMainWindow):
         self._restyle(self.pause_button)
         self.status_dot.setProperty("running", self.engine.is_running() and not paused)
         self._restyle(self.status_dot)
+        # A paused trace keeps probing the OLD destination, so freeze the target while
+        # held: changing it mid-pause would leave the entry and the engine out of step.
+        self.target_entry.setEnabled(not paused)
+        self.table.set_destination_action.setEnabled(not paused)
 
     def _set_sidebar_enabled(self, enabled: bool) -> None:
-        """The sidebar widgets exist in every layout, not just 'sidebar' - disable them
-        by identity, not by asking whether the sidebar container is visible."""
-        for widget in (self.sb_interval, self.sb_hops, self.sb_size, self.sb_dns):
+        """Every probe setting is snapshotted at Start and never re-read mid-run, so all
+        of them - the sidebar's and the top bar's protocol/port - disable while a trace
+        runs. The sidebar widgets exist in every layout, so disable by identity, not by
+        asking whether the sidebar container is visible."""
+        for widget in (self.sb_interval, self.sb_hops, self.sb_size, self.sb_dns,
+                       self.protocol_combo, self.port_entry):
             widget.setEnabled(enabled)
 
     # Errors about what the engine could not do with the *typed target* -
@@ -410,6 +442,7 @@ class MainWindow(QMainWindow):
         dialog.theme_changed.connect(self.apply_theme)
         dialog.layout_changed.connect(self.apply_layout)
         dialog.exec()
+        dialog.deleteLater()  # dispose the dialog + its signal connections; else they pile up per open
         self.sb_interval.setValue(self.settings.interval)
         self.sb_hops.setValue(self.settings.max_hops)
         self.sb_size.setValue(self.settings.packet_size)

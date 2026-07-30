@@ -6,6 +6,27 @@ Wails v2** and a **Svelte** frontend. It is a full-parity port of [XtreMTR](../X
 Global working style, the agent pipeline and parallelism rules live in `../CLAUDE.md`; this file
 holds what is specific to Go-TR, and where the two disagree this one wins.
 
+## Skills & review pipeline (both ports)
+
+All of these are active by default — invoke the relevant ones at the start of a task:
+`/ponytail:ponytail`, `/caveman:caveman`, `/caveman:cavecrew`, `/i-have-adhd:i-have-adhd`,
+`/superpowers:test-driven-development`, `/superpowers:subagent-driven-development`,
+`/superpowers:dispatching-parallel-agents`, `/superpowers:verification-before-completion`,
+`/frontend-design:frontend-design`, `/impeccable`, `/ui-ux-pro-max`, `/design`.
+
+The review pipeline (in `../CLAUDE.md`) runs **every** review and audit pass over the diff, as
+parallel subagents: `/caveman:caveman-review`, `/ponytail:ponytail-review`,
+`/ponytail:ponytail-audit`, `/code-review`. **A change that touches both the Go and the Python
+port gets a full review set per port** — one set over the Go diff, another over the Python diff —
+never review one and assume parity. Fix Critical/Important + accepted ponytail cuts, re-review,
+then close out with `/superpowers:verification-before-completion` (Go: `go test ./...`, `-race`,
+`go vet`, the Windows cross-build, and a read-back screenshot; Python: `test_all` + an offscreen
+`QWidget.grab()`).
+
+Parity-critical core logic (engine latch, snapshot math, probe classification) is fixed inline in
+BOTH ports by the controller, not fanned out, so a subagent can't let the two drift; the
+independent UI work is what gets dispatched to parallel per-port agents.
+
 - Spec: `docs/superpowers/specs/2026-07-29-go-tr-design.md`
 - Plan: `docs/superpowers/plans/2026-07-29-go-tr.md`
 - Progress ledger: `.superpowers/sdd/2026-07-29-go-tr/progress.md` (git-ignored; **read this first

@@ -132,9 +132,17 @@ class HopTableModel(QAbstractTableModel):
 
     def _display(self, hop, col: int):
         if col == 0:
-            return str(hop.ttl)
+            # Any ttl-0 row is the destination: the "no response" placeholder or the
+            # tcp/udp dest probe. Both show an arrow rather than a hop number.
+            return "→" if hop.ttl == 0 else str(hop.ttl)
         if col == 1:
-            return hop.label
+            # A note (an unreachable reason, the placeholder's "no response", or a
+            # tcp/udp result) rides in the Host cell only; hop.label/hop.ip stay clean
+            # for the copy actions.
+            return f"{hop.label} · {hop.note}" if hop.note else hop.label
+        if hop.ttl == 0 and hop.sent == 0:
+            return DASH  # destination placeholder: nothing measured yet. A tcp/udp
+                         # dest row has sent>0 and renders its real numbers below.
         if col == 2:
             return f"{hop.loss_pct:.1f}"
         if col == 3:
@@ -155,7 +163,8 @@ class HopTableModel(QAbstractTableModel):
                 return QBrush(QColor(self._semantic["bad"]))
             if hop.loss_pct >= WARN_LOSS:
                 return QBrush(QColor(self._semantic["warn"]))
-        if col == 1 and hop.ip is None:
+        if col == 1 and (hop.ip is None or hop.ttl == 0):
+            # No address (silent hop) or the destination placeholder: dim the host cell.
             return QBrush(QColor(self._colors["text_dim"]))
         return None      # plain text is style.qss's job: $text, or $accent_text selected
 
@@ -236,6 +245,10 @@ class HopTable(QTableView):
                 action.setShortcut(shortcut)
                 action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
             self.addAction(action)
+            if label == "Set as destination":
+                # The window greys this out while a trace is paused - a paused run
+                # keeps probing the old destination, so retargeting it is blocked.
+                self.set_destination_action = action
 
     def mousePressEvent(self, event) -> None:
         # Clicking the empty viewport below the last row otherwise leaves the old row

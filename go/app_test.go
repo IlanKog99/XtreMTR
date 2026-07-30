@@ -67,6 +67,29 @@ func TestBuildPayloadJSON(t *testing.T) {
 	}
 }
 
+// TestPendingDistinguishesPlaceholderFromDest: both rows are ttl 0, but only the
+// never-probed placeholder (Sent==0) is pending/dashed. A tcp/udp dest row with
+// Sent>0 carries real numbers and its note.
+func TestPendingDistinguishesPlaceholderFromDest(t *testing.T) {
+	placeholder := engine.HopStats{TTL: 0, IP: "203.0.113.9", Note: "no response"}
+
+	rtt := 12.5
+	destRow := engine.HopStats{TTL: 0, IP: "203.0.113.9", Note: "tcp :443 open"}
+	destRow.Record(&rtt, "203.0.113.9") // Sent=1, Recv=1
+
+	p := buildPayload("203.0.113.9", []engine.HopStats{placeholder, destRow})
+	if !p.Hops[0].Pending {
+		t.Errorf("placeholder (ttl0, sent0) Pending=false, want true")
+	}
+	if p.Hops[1].Pending {
+		t.Errorf("dest row (ttl0, sent1) Pending=true, want false")
+	}
+	if p.Hops[1].Note != "tcp :443 open" || p.Hops[1].Sent != 1 || p.Hops[1].Recv != 1 {
+		t.Errorf("dest row = {note:%q sent:%d recv:%d} want {tcp :443 open,1,1}",
+			p.Hops[1].Note, p.Hops[1].Sent, p.Hops[1].Recv)
+	}
+}
+
 func TestSafe(t *testing.T) {
 	cases := map[string]string{
 		"example.com": "example.com",

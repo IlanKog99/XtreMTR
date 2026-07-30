@@ -143,6 +143,46 @@ def test_send_echo_destination_reply_is_reached():
     assert r.rtt_ms == 12.0, r
 
 
+def test_send_echo_destination_unreachable_is_a_responder_with_a_reason():
+    # A Destination Unreachable is a *responding* hop, not a "reached" verdict: the
+    # probe reports reached=False and a reason, and the engine decides whether the
+    # responder is the target by comparing its address. One case per code.
+    reasons = {
+        probe.IP_DEST_NET_UNREACHABLE: "no route",
+        probe.IP_DEST_HOST_UNREACHABLE: "host unreachable",
+        probe.IP_DEST_PROT_UNREACHABLE: "protocol unreachable",
+        probe.IP_DEST_PORT_UNREACHABLE: "port unreachable",
+    }
+    for status, reason in reasons.items():
+        with _fake_icmp(count=1, status=status, rtt=9, address=_addr("8.8.8.8")):
+            r = probe.send_echo("8.8.8.8", 30, 1000, 32)
+        assert r.reached is False, (status, r)
+        assert r.from_ip == "8.8.8.8", (status, r)
+        assert r.rtt_ms == 9.0, (status, r)
+        assert r.reason == reason, (status, r)
+
+
+def test_send_echo_unreachable_without_address_is_loss():
+    # No responder address means nothing to latch on; treat it as a lost packet
+    # rather than a phantom final hop.
+    with _fake_icmp(count=0, last_error=probe.IP_DEST_HOST_UNREACHABLE):
+        r = probe.send_echo("8.8.8.8", 5, 1000, 32)
+    assert r.reached is False, r
+    assert r.from_ip is None, r
+    assert r.rtt_ms is None, r
+
+
+def test_send_echo_success_without_address_falls_back_to_dest():
+    # A genuine echo reply always carries the responder address, but guard the
+    # zeroed-buffer corner: a success with no Address still reports the target IP
+    # (from_ip or dest_ip), so Go's classify() dest fallback stays at parity.
+    with _fake_icmp(count=1, status=probe.IP_SUCCESS, rtt=5, address=0):
+        r = probe.send_echo("8.8.8.8", 30, 1000, 32)
+    assert r.reached is True, r
+    assert r.from_ip == "8.8.8.8", r
+    assert r.rtt_ms == 5.0, r
+
+
 def test_send_echo_timeout_reports_nothing():
     with _fake_icmp(count=0, last_error=probe.IP_REQ_TIMED_OUT):
         r = probe.send_echo("8.8.8.8", 5, 1000, 32)
@@ -175,6 +215,118 @@ def test_send_echo_marshals_call_arguments():
     assert call["timeout"] == 250, call
     assert call["payload"] == b"a" * 48, call  # 0x61 == b"a"
     assert call["reply_size"] >= ctypes.sizeof(probe._ICMP_ECHO_REPLY) + 48, call
+
+
+def test_dest_result_shape():
+    from .probe import DestResult
+    r = DestResult(ok=True, rtt_ms=1.5, note="tcp :443 open")
+    assert r.ok is True and r.rtt_ms == 1.5 and r.note == "tcp :443 open"
+
+
+def test_classify_dest_tcp_open_closed_filtered():
+    from .probe import _classify_dest
+    open_ = _classify_dest("tcp", 443, refused=False, timed_out=False, got_data=False)
+    assert open_.ok is True and open_.note == "tcp :443 open", open_
+    closed = _classify_dest("tcp", 443, refused=True, timed_out=False, got_data=False)
+    assert closed.ok is True and closed.note == "tcp :443 closed", closed
+    filtered = _classify_dest("tcp", 80, refused=False, timed_out=True, got_data=False)
+    assert filtered.ok is False and filtered.note == "tcp :80 filtered", filtered
+
+
+def test_classify_dest_udp_open_closed_no_response():
+    from .probe import _classify_dest
+    open_ = _classify_dest("udp", 53, refused=False, timed_out=False, got_data=True)
+    assert open_.ok is True and open_.note == "udp :53 open", open_
+    closed = _classify_dest("udp", 53, refused=True, timed_out=False, got_data=False)
+    assert closed.ok is True and closed.note == "udp :53 closed", closed
+    silent = _classify_dest("udp", 53, refused=False, timed_out=True, got_data=False)
+    assert silent.ok is False and silent.note == "udp :53 no response", silent
+
+
+def test_probe_dest_tcp_open_against_a_local_listener():
+    # Exercises the real socket path: a listening localhost port reads as open with a
+    # measured rtt. The classifier tests cover the branch logic off-network.
+    import threading
+
+    from .probe import probe_dest
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def accept():
+        try:
+            conn, _ = srv.accept()
+            conn.close()
+        except OSError:
+            pass
+
+    threading.Thread(target=accept, daemon=True).start()
+    try:
+        r = probe_dest("127.0.0.1", port, "tcp", 1000)
+    finally:
+        srv.close()
+    assert r.ok is True and r.note == f"tcp :{port} open", (r.ok, r.note)
+    assert r.rtt_ms is not None and r.rtt_ms >= 0, r.rtt_ms
+
+
+def test_probe_dest_tcp_refused_port_reads_as_closed():
+    # A port we bound then closed has nothing listening: connect is refused (the host is
+    # up), which is "closed", not a timed-out "filtered".
+    from .probe import probe_dest
+    tmp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tmp.bind(("127.0.0.1", 0))
+    port = tmp.getsockname()[1]
+    tmp.close()
+    r = probe_dest("127.0.0.1", port, "tcp", 1000)
+    assert r.ok is True, r
+    assert r.note == f"tcp :{port} closed", r.note
+    assert r.rtt_ms is not None, r.rtt_ms
+
+
+def _patch_sock(cls):
+    """Swap probe's socket class for a fake, restoring it after."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def ctx():
+        saved = probe.socket.socket
+        probe.socket.socket = cls
+        try:
+            yield
+        finally:
+            probe.socket.socket = saved
+    return ctx()
+
+
+def test_probe_dest_udp_reset_is_closed():
+    # A closed UDP port's ICMP unreachable surfaces as ConnectionResetError on recv
+    # on Windows (the deploy target), not ConnectionRefusedError; still "closed".
+    class _Sock:
+        def __init__(self, *a): pass
+        def settimeout(self, t): pass
+        def connect(self, addr): pass
+        def send(self, data): return len(data)
+        def recv(self, n): raise ConnectionResetError(104, "reset")
+        def close(self): pass
+    with _patch_sock(_Sock):
+        r = probe.probe_dest("1.2.3.4", 53, "udp", 100)
+    assert r.ok is True, r
+    assert r.note == "udp :53 closed", r
+    assert r.rtt_ms is not None, r
+
+
+def test_probe_dest_tcp_reset_is_filtered():
+    # A TCP reset is not a clean "closed" (that is ConnectionRefusedError): filtered.
+    class _Sock:
+        def __init__(self, *a): pass
+        def settimeout(self, t): pass
+        def connect(self, addr): raise ConnectionResetError(104, "reset")
+        def close(self): pass
+    with _patch_sock(_Sock):
+        r = probe.probe_dest("1.2.3.4", 443, "tcp", 100)
+    assert r.ok is False, r
+    assert r.note == "tcp :443 filtered", r
 
 
 if __name__ == "__main__":

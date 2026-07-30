@@ -280,6 +280,68 @@ def test_table_actions_are_wired_to_the_right_slots():
     assert app.clipboard().text().split("\t")[:2] == ["1", "router.lan"]
 
 
+def test_model_renders_the_destination_placeholder():
+    from .engine import HopStats
+    from .hoptable import DASH, HopTableModel
+    _app()
+    m = HopTableModel()
+    placeholder = HopStats(ttl=0, ip="9.9.9.9", note="no response")
+    m.set_hops(_hops() + [placeholder])
+    m.apply_theme_colors(_CHROME, DARK)
+    row = len(_hops())
+
+    def cell(col):
+        return m.data(m.index(row, col), Qt.DisplayRole)
+
+    assert cell(0) == "→", cell(0)                         # destination arrow, not a number
+    assert cell(1) == "9.9.9.9 · no response", cell(1)     # target + the note
+    for col in (2, 3, 4, 5, 6, 7, 8):                      # every numeric cell is a dash
+        assert cell(col) == DASH, (col, cell(col))
+    # The placeholder host cell reads dim even though it carries a (target) address.
+    dim = m.data(m.index(row, 1), Qt.ForegroundRole)
+    assert dim.color().name() == "#b0b0b0", dim.color().name()
+
+
+def test_model_renders_a_tcp_dest_row_with_real_numbers_not_dashes():
+    # A tcp/udp destination row is also ttl==0 but, once probed, has sent>0: it must
+    # show its real loss/rtt and its note, and only the arrow in the # column - the
+    # dashes are for the never-probed placeholder alone.
+    from .engine import HopStats
+    from .hoptable import DASH, HopTableModel
+    _app()
+    m = HopTableModel()
+    dest = HopStats(ttl=0)
+    dest.record(3.0, "9.9.9.9", "tcp :443 open")
+    dest.record(5.0, "9.9.9.9", "tcp :443 open")
+    m.set_hops(_hops() + [dest])
+    m.apply_theme_colors(_CHROME, DARK)
+    row = len(_hops())
+
+    def cell(col):
+        return m.data(m.index(row, col), Qt.DisplayRole)
+
+    assert cell(0) == "→", cell(0)                          # destination arrow
+    assert cell(1) == "9.9.9.9 · tcp :443 open", cell(1)    # target + tcp note
+    assert cell(2) == "0.0", cell(2)                        # loss%, a real number
+    assert cell(3) == "2", cell(3)                          # sent
+    assert cell(4) == "2", cell(4)                          # recv
+    assert cell(5) == "5.0", cell(5)                        # last
+    assert cell(5) != DASH
+
+
+def test_model_appends_a_reason_to_a_real_hop_with_a_note():
+    from .engine import HopStats
+    from .hoptable import HopTableModel
+    _app()
+    m = HopTableModel()
+    hop = HopStats(ttl=2)
+    hop.record(4.0, "10.0.0.1", "host unreachable")
+    m.set_hops([hop])
+    assert m.data(m.index(0, 1), Qt.DisplayRole) == "10.0.0.1 · host unreachable"
+    # The address itself is untouched, so Copy IP / Set-as-destination stay clean.
+    assert hop.ip == "10.0.0.1"
+
+
 def test_model_dims_the_hostname_of_a_silent_hop():
     from .hoptable import HopTableModel
     _app()

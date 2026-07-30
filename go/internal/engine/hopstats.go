@@ -14,6 +14,7 @@ const (
 type HopStats struct {
 	TTL      int
 	IP, Host string // "" when unknown
+	Note     string // last unreachable reason ("no route", ...) or "no response" on the destination placeholder; "" normally
 
 	Sent, Recv        int
 	Last, Best, Worst *float64 // nil when no reply yet

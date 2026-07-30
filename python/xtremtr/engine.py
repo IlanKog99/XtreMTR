@@ -4,7 +4,7 @@ import queue
 import socket
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from PySide6.QtCore import QObject, Signal
 
@@ -33,6 +33,7 @@ class HopStats:
     ttl: int
     ip: str | None = None
     host: str | None = None
+    note: str = ""  # last responder's reason, e.g. "host unreachable"; "" when clean
     sent: int = 0
     recv: int = 0
     last: float | None = None
@@ -43,11 +44,15 @@ class HopStats:
     _ref_loss: float = field(default=0.0, repr=False)
     _ref_at: int = field(default=0, repr=False)
 
-    def record(self, rtt_ms: float | None, from_ip: str | None = None) -> None:
+    def record(self, rtt_ms: float | None, from_ip: str | None = None, reason: str = "") -> None:
         self.sent += 1
-        if from_ip and from_ip != self.ip:
-            self.ip = from_ip
-            self.host = None  # the hostname belonged to the previous address
+        if from_ip:
+            if from_ip != self.ip:
+                self.ip = from_ip
+                self.host = None  # the hostname belonged to the previous address
+            # A response refreshes the note: an unreachable sets it, a plain reply
+            # clears a stale one. A pure miss (no from_ip) keeps the last-known note.
+            self.note = reason
         if rtt_ms is not None:
             self.recv += 1
             self._total += rtt_ms
@@ -111,12 +116,13 @@ class TraceEngine(QObject):
     error = Signal(str)
 
     def __init__(self, probe_fn=None, resolve_fn=None, lookup_fn=None,
-                 preflight_fn=None, parent=None):
+                 preflight_fn=None, dest_probe_fn=None, parent=None):
         super().__init__(parent)
         self._probe = probe_fn or probe_module.send_echo
         self._resolve = resolve_fn or default_resolve
         self._lookup = lookup_fn or socket.gethostbyname
         self._preflight = preflight_fn or probe_module.preflight
+        self._dest_probe = dest_probe_fn or probe_module.probe_dest
 
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -130,6 +136,9 @@ class TraceEngine(QObject):
         self._probe_error_sent = False
         self._running = False
         self._settings = Settings()
+        # tcp/udp mode: one extra worker probes the target port and folds the result
+        # into this ttl-0 row, which replaces the ICMP destination row. Unused in icmp.
+        self._dest = HopStats(ttl=0)
 
         self.target = ""
         self.target_ip = ""
@@ -168,6 +177,9 @@ class TraceEngine(QObject):
             self._final_misses = 0
             self._probe_error_sent = False
             self._settings = settings.copy()
+            # Fresh so last run's dest stats never leak in; seed the target IP so the
+            # tcp/udp destination row shows the host from the first frame (icmp ignores it).
+            self._dest = HopStats(ttl=0, ip=target_ip)
             self.target = target
             self.target_ip = target_ip
 
@@ -181,6 +193,12 @@ class TraceEngine(QObject):
         if settings.resolve_dns:
             self._threads.append(
                 threading.Thread(target=self._resolver, daemon=True, name="resolver")
+            )
+        if settings.protocol != "icmp":
+            # One extra worker for the destination port. ICMP still finds the path;
+            # this only supplies the destination row's reachability and latency.
+            self._threads.append(
+                threading.Thread(target=self._dest_worker, daemon=True, name="dest-probe")
             )
         for t in self._threads:
             t.start()
@@ -225,16 +243,44 @@ class TraceEngine(QObject):
         with self._lock:
             if not self._hops:
                 return []
-            if self._final_ttl is not None:
-                limit = self._final_ttl
-            else:
-                answered = [t for t, h in self._hops.items() if h.recv > 0]
-                limit = max(answered) if answered else 1
-            return [self._hops[t] for t in sorted(self._hops) if t <= limit]
+            # Highest ttl that has ever answered, 0 if none; bounds the ICMP rows.
+            answered = [t for t, h in self._hops.items() if h.recv > 0]
+            max_answered = max(answered) if answered else 0
+            if self._settings.protocol != "icmp":
+                # tcp/udp: intermediates are still ICMP, but the destination row is the
+                # tcp/udp probe. Drop the ICMP target row (finalTTL) when ICMP reached
+                # it - the tcp/udp dest row shown below replaces it. Copies, because the
+                # dest worker keeps mutating self._dest while the view reads the list.
+                # Drop the ICMP target row and number the dest at its ttl ONLY when ICMP
+                # actually reached the target. A mid-path ICMP unreachable (a firewall -
+                # the case tcp/udp mode is for) also latches _final_ttl, but it is NOT the
+                # target: the tcp/udp probe still reaches the real target, so keep that
+                # firewall hop and number the dest one past the last answered hop (a
+                # best-effort position - an ICMP-invisible target has no discoverable TTL).
+                icmp_limit = max_answered  # no latch: show every intermediate discovered so far
+                if self._final_ttl is not None:
+                    if self._hops[self._final_ttl].ip == self.target_ip:
+                        icmp_limit = self._final_ttl - 1  # ICMP reached the target: drop its row
+                    else:
+                        icmp_limit = self._final_ttl  # mid-path unreachable: keep that firewall hop
+                rows = [replace(self._hops[t]) for t in sorted(self._hops) if t <= icmp_limit]
+                rows.append(replace(self._dest, ttl=icmp_limit + 1))
+                return rows
+            limit = self._final_ttl if self._final_ttl is not None else max(1, max_answered)
+            rows = [self._hops[t] for t in sorted(self._hops) if t <= limit]
+            if self._final_ttl is None:
+                # The target has never answered. Always show it as one pending row so
+                # the user sees what they are tracing to. ttl=0 marks the placeholder
+                # (real workers are ttl>=1); build it fresh so it is never a stored hop.
+                rows.append(HopStats(ttl=0, ip=self.target_ip, note="no response"))
+            return rows
 
     def total_sent(self) -> int:
         with self._lock:
-            return sum(h.sent for h in self._hops.values())
+            total = sum(h.sent for h in self._hops.values())
+            if self._settings.protocol != "icmp":
+                total += self._dest.sent  # the tcp/udp destination probes count too
+            return total
 
     # -- workers -----------------------------------------------------------
 
@@ -280,11 +326,21 @@ class TraceEngine(QObject):
                     hop = self._hops.get(ttl)
                     if hop is None:
                         return
+                    # The path ends here — latch the final hop — on the target's echo
+                    # (reached), on ANY ICMP Destination Unreachable (result.reason: a
+                    # router/host that cannot forward — traceroute stops there, so we must
+                    # not keep probing higher TTLs and pile up the same responder row after
+                    # row), or on any reply straight from the target. A transient one
+                    # unlatches after FINAL_MISS_LIMIT.
+                    target_answered = result is not None and (
+                        result.reached
+                        or result.reason
+                        or (result.from_ip and result.from_ip == self.target_ip))
                     if result is None:
                         hop.record(None, None)
                     else:
-                        hop.record(result.rtt_ms, result.from_ip)
-                        if result.reached and (self._final_ttl is None or ttl < self._final_ttl):
+                        hop.record(result.rtt_ms, result.from_ip, result.reason)
+                        if target_answered and (self._final_ttl is None or ttl < self._final_ttl):
                             self._final_ttl = ttl
                         if result.from_ip:
                             cached = self._dns_cache.get(result.from_ip)
@@ -294,7 +350,7 @@ class TraceEngine(QObject):
                                 self._dns_cache[result.from_ip] = ""  # in flight
                                 new_ip = result.from_ip
                     if ttl == self._final_ttl:
-                        if result is not None and result.reached:
+                        if target_answered:
                             self._final_misses = 0
                         else:
                             self._final_misses += 1
@@ -312,6 +368,39 @@ class TraceEngine(QObject):
                 stop.wait(max(0.0, settings.interval - elapsed))
         finally:
             probe_module.close_thread_handle()
+
+    def _dest_worker(self) -> None:
+        """tcp/udp only: probe the target port every interval and fold it into
+        self._dest. Honours pause/stop exactly like the ICMP workers."""
+        settings = self._settings
+        stop = self._stop
+        while not stop.is_set():
+            if self._paused.is_set():
+                stop.wait(settings.interval)
+                continue
+            started = time.monotonic()
+            try:
+                reply = self._dest_probe(self.target_ip, settings.port, settings.protocol,
+                                         settings.timeout_ms)
+            except Exception:
+                reply = None  # a transient failure counts as a lost probe
+
+            # Like the ICMP workers: a probe can outlive its run. `stop` is this run's
+            # own event, so a straggler bails here before writing the next run's _dest.
+            if stop.is_set():
+                return
+
+            with self._lock:
+                dest = self._dest
+                if reply is None:
+                    dest.record(None, None)  # keep the last-known note on a bare miss
+                elif reply.ok:
+                    dest.record(reply.rtt_ms, self.target_ip, reply.note)
+                else:
+                    dest.record(None, self.target_ip, reply.note)  # filtered/no response
+
+            elapsed = time.monotonic() - started
+            stop.wait(max(0.0, settings.interval - elapsed))
 
     def _resolver(self) -> None:
         stop = self._stop

@@ -18,6 +18,8 @@
 
   // Display formatting: null times show an em dash (unlike the export "").
   const fmt = (v) => (v == null ? "—" : v.toFixed(1));
+  // The placeholder destination row (pending) carries no measurements: dash them.
+  const cell = (hop, text) => (hop.pending ? "—" : text);
 
   // The number's colour is severity only; direction lives in the triangle.
   function lossColor(pct, selected) {
@@ -29,7 +31,8 @@
 
   function hostColor(hop, selected) {
     if (selected) return "var(--accent_text)";
-    return hop.ip ? "var(--text)" : "var(--text_dim)";
+    // The placeholder and any hop without an address read dim.
+    return hop.ip && !hop.pending ? "var(--text)" : "var(--text_dim)";
   }
 
   // Click on empty space (below the rows) deselects.
@@ -50,7 +53,7 @@
         { label: "Copy row", onclick: () => copy(hopRow(hop)) },
         { label: "Copy table", onclick: copyTable },
         { separator: true },
-        { label: "Set as destination", disabled: !hop.ip, onclick: () => setDestination(hop.ip) },
+        { label: "Set as destination", disabled: !hop.ip || $store.paused, onclick: () => setDestination(hop.ip) },
       ],
     };
   }
@@ -77,20 +80,25 @@
           onclick={() => select(hop.ttl)}
           oncontextmenu={(e) => openRowMenu(e, hop)}
         >
-          <td class="num">{hop.ttl}</td>
-          <td class="host" style="color:{hostColor(hop, selected)}">{hop.label}</td>
+          <td class="num">{hop.ttl === 0 ? "→" : hop.ttl}</td>
+          <td class="host" style="color:{hostColor(hop, selected)}"
+            >{hop.label}{#if hop.note}<span class="note" class:selected> · {hop.note}</span>{/if}</td>
           <td class="num">
-            <span class="loss">
-              <span style="color:{lossColor(hop.loss_pct, selected)}">{hop.loss_pct.toFixed(1)}</span>
-              <span class="loss-trend"><TrendTriangle trend={hop.trend} {selected} /></span>
-            </span>
+            {#if hop.pending}
+              <span class="loss"><span>—</span></span>
+            {:else}
+              <span class="loss">
+                <span style="color:{lossColor(hop.loss_pct, selected)}">{hop.loss_pct.toFixed(1)}</span>
+                <span class="loss-trend"><TrendTriangle trend={hop.trend} {selected} /></span>
+              </span>
+            {/if}
           </td>
-          <td class="num">{hop.sent}</td>
-          <td class="num">{hop.recv}</td>
-          <td class="num">{fmt(hop.last)}</td>
-          <td class="num">{fmt(hop.avg)}</td>
-          <td class="num">{fmt(hop.best)}</td>
-          <td class="num">{fmt(hop.worst)}</td>
+          <td class="num">{cell(hop, hop.sent)}</td>
+          <td class="num">{cell(hop, hop.recv)}</td>
+          <td class="num">{cell(hop, fmt(hop.last))}</td>
+          <td class="num">{cell(hop, fmt(hop.avg))}</td>
+          <td class="num">{cell(hop, fmt(hop.best))}</td>
+          <td class="num">{cell(hop, fmt(hop.worst))}</td>
         </tr>
       {/each}
     </tbody>
@@ -104,3 +112,15 @@
 {#if menu}
   <ContextMenu {...menu} onclose={() => (menu = null)} />
 {/if}
+
+<style>
+  /* The reason label ("no route", "no response", …) rides beside the host, dim so
+     it reads as an annotation, not another hostname. */
+  .note {
+    color: var(--text_dim);
+    font-style: italic;
+  }
+  .note.selected {
+    color: var(--accent_text);
+  }
+</style>

@@ -36,6 +36,8 @@ def test_settings_defaults_when_file_absent():
     assert s.packet_size == 64, s.packet_size
     assert s.timeout_ms == 1000, s.timeout_ms
     assert s.resolve_dns is True
+    assert s.protocol == "icmp", s.protocol
+    assert s.port == 443, s.port
     assert s.theme == "adwaita-dark", s.theme
     assert s.layout == "full-bleed", s.layout
     assert s.default_format == "csv", s.default_format
@@ -117,11 +119,33 @@ def test_settings_roundtrips_every_field():
         s.interval, s.max_hops, s.packet_size, s.timeout_ms = 1.5, 42, 512, 2500
         s.resolve_dns, s.theme, s.layout = False, "dracula", "sidebar"
         s.default_format, s.geometry = "json", "Z2VvbQ=="
+        s.protocol, s.port = "udp", 8443
         s.save(p)
         got = Settings.load(p)
     for field in ("interval", "max_hops", "packet_size", "timeout_ms",
-                  "resolve_dns", "theme", "layout", "default_format", "geometry"):
+                  "resolve_dns", "theme", "layout", "default_format", "geometry",
+                  "protocol", "port"):
         assert getattr(got, field) == getattr(s, field), field
+
+
+def test_settings_protocol_falls_back_on_junk():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "settings.ini"
+        p.write_text("[probe]\nprotocol = smoke-signal\n")
+        assert Settings.load(p).protocol == "icmp", Settings.load(p).protocol
+        p.write_text("[probe]\nprotocol = TCP\n")   # case-insensitive, valid
+        assert Settings.load(p).protocol == "tcp"
+
+
+def test_settings_port_clamps_to_the_valid_range():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "settings.ini"
+        p.write_text("[probe]\nport = 999999\n")
+        assert Settings.load(p).port == 65535, Settings.load(p).port
+        p.write_text("[probe]\nport = 0\n")            # 0 == unset -> the default 443
+        assert Settings.load(p).port == 443, Settings.load(p).port
+        p.write_text("[probe]\nport = banana\n")     # garbage -> default
+        assert Settings.load(p).port == 443, Settings.load(p).port
 
 
 def test_settings_save_survives_an_unwritable_path():
@@ -389,14 +413,25 @@ def _fake_topology():
     return probe_fn
 
 
-def _engine(probe_fn=None, resolve_fn=None):
+def _engine(probe_fn=None, resolve_fn=None, dest_probe_fn=None):
     from .engine import TraceEngine
     return TraceEngine(
         probe_fn=probe_fn or _fake_topology(),
         resolve_fn=resolve_fn or (lambda ip: None),
         lookup_fn=lambda host: "9.9.9.9",
         preflight_fn=lambda: None,  # real preflight() requires Windows; fake it out here
+        dest_probe_fn=dest_probe_fn,  # None -> real probe_dest, only used in tcp/udp mode
     )
+
+
+def _fake_dest(note="tcp :443 open", ok=True, rtt=3.0):
+    """A stand-in dest probe that never touches the network."""
+    from .probe import DestResult
+
+    def fn(target, port, proto, timeout_ms):
+        return DestResult(ok, rtt if ok else None, note)
+
+    return fn
 
 
 def _fast_settings(**kw):
@@ -674,12 +709,113 @@ def test_engine_regrows_rows_when_the_route_lengthens():
         assert eng.hops()[2].ip == "9.9.9.9", eng.hops()[2].ip
 
         dest_ttl[0] = 6  # the route lengthened mid-session
-        assert _wait_until(lambda: len(eng.hops()) == 6, timeout=10.0), \
-            [h.ttl for h in eng.hops()]
+        # recv>0 on the last row, not just len==6: while _final_ttl is unlatched, hops()
+        # appends the ttl==0 "no response" placeholder, which is also 6 rows but has no
+        # replies. Waiting for a real reply at the tail rules that transient out.
+        assert _wait_until(lambda: len(eng.hops()) == 6 and eng.hops()[5].recv > 0,
+                           timeout=10.0), [h.ttl for h in eng.hops()]
         hops = eng.hops()
         assert hops[2].ip == "10.0.0.3", hops[2].ip  # ex-destination, now a transit hop
         assert hops[5].ip == "9.9.9.9", hops[5].ip
         assert hops[5].recv > 0, hops[5].recv
+    finally:
+        eng.stop()
+
+
+def test_engine_unreachable_latches_and_stops():
+    """A router answering "host unreachable" (an ICMP Destination Unreachable, from a
+    mid-path address) ends the trace like traceroute does: latch the final hop and park
+    every worker above it. Otherwise each higher TTL keeps hitting the same responder and
+    the table fills with duplicate rows (the reported bug)."""
+    from PySide6.QtCore import QCoreApplication
+
+    from .probe import IP_DEST_HOST_UNREACHABLE, IP_TTL_EXPIRED_TRANSIT, ProbeResult
+    QCoreApplication.instance() or QCoreApplication([])
+
+    def probe_fn(dest_ip, ttl, timeout_ms, size):
+        if ttl == 1:  # a normal transit hop
+            return ProbeResult(IP_TTL_EXPIRED_TRANSIT, 1.0, "10.0.0.1", False)
+        # every ttl >= 2 hits the same last-hop router, which says "host unreachable"
+        return ProbeResult(IP_DEST_HOST_UNREACHABLE, 5.0, "10.0.0.2", False,
+                           "host unreachable")
+
+    eng = _engine(probe_fn=probe_fn)
+    eng.start("target.test", _fast_settings())
+    try:
+        assert _wait_until(lambda: eng._final_ttl == 2), eng._final_ttl
+        hops = eng.hops()
+        # Trace stops at the unreachable hop — no duplicate rows for ttl 3+.
+        assert [h.ttl for h in hops] == [1, 2], [h.ttl for h in hops]
+        assert hops[1].note == "host unreachable", hops[1].note
+        assert hops[1].ip == "10.0.0.2", hops[1].ip
+    finally:
+        eng.stop()
+
+
+def test_engine_unreachable_from_the_target_latches_the_final_hop():
+    """The same Destination Unreachable, but from the target's own address, IS the end
+    of the trace: latch there and carry the reason on the final row."""
+    from PySide6.QtCore import QCoreApplication
+
+    from .probe import (
+        IP_DEST_PORT_UNREACHABLE, IP_REQ_TIMED_OUT, IP_TTL_EXPIRED_TRANSIT, ProbeResult)
+    QCoreApplication.instance() or QCoreApplication([])
+
+    def probe_fn(dest_ip, ttl, timeout_ms, size):
+        if ttl == 1:
+            return ProbeResult(IP_TTL_EXPIRED_TRANSIT, 1.0, "10.0.0.1", False)
+        if ttl == 2:  # dest_ip == 9.9.9.9: the target itself replies unreachable
+            return ProbeResult(IP_DEST_PORT_UNREACHABLE, 4.0, dest_ip, False,
+                               "port unreachable")
+        return ProbeResult(IP_REQ_TIMED_OUT, None, None, False)
+
+    eng = _engine(probe_fn=probe_fn)
+    eng.start("target.test", _fast_settings())
+    try:
+        assert _wait_until(lambda: eng._final_ttl == 2), eng._final_ttl
+        hops = eng.hops()
+        assert [h.ttl for h in hops] == [1, 2], [h.ttl for h in hops]  # no placeholder
+        assert hops[1].ip == "9.9.9.9", hops[1].ip
+        assert hops[1].note == "port unreachable", hops[1].note
+    finally:
+        eng.stop()
+
+
+def test_engine_appends_one_no_response_placeholder_until_the_target_answers():
+    """A target that never replies still gets exactly one row - a ttl==0 "no response"
+    placeholder after the last answering hop - and that row disappears the moment the
+    target finally answers."""
+    from PySide6.QtCore import QCoreApplication
+
+    from .probe import IP_REQ_TIMED_OUT, IP_SUCCESS, IP_TTL_EXPIRED_TRANSIT, ProbeResult
+    QCoreApplication.instance() or QCoreApplication([])
+
+    reachable = [False]
+
+    def probe_fn(dest_ip, ttl, timeout_ms, size):
+        if ttl == 1:
+            return ProbeResult(IP_TTL_EXPIRED_TRANSIT, 1.0, "10.0.0.1", False)
+        if ttl == 2 and reachable[0]:
+            return ProbeResult(IP_SUCCESS, 5.0, dest_ip, True)
+        return ProbeResult(IP_REQ_TIMED_OUT, None, None, False)
+
+    eng = _engine(probe_fn=probe_fn)
+    eng.start("target.test", _fast_settings())
+    try:
+        def placeholder_shown():
+            hops = eng.hops()
+            return hops and hops[0].ip == "10.0.0.1" and hops[-1].ttl == 0
+        assert _wait_until(placeholder_shown), [(h.ttl, h.note) for h in eng.hops()]
+        hops = eng.hops()
+        assert sum(1 for h in hops if h.ttl == 0) == 1, [h.ttl for h in hops]
+        tail = hops[-1]
+        assert tail.ip == "9.9.9.9" and tail.note == "no response", (tail.ip, tail.note)
+
+        reachable[0] = True  # the target starts answering
+        assert _wait_until(lambda: eng._final_ttl == 2
+                           and all(h.ttl != 0 for h in eng.hops())), \
+            [h.ttl for h in eng.hops()]
+        assert not any(h.ttl == 0 for h in eng.hops()), [h.ttl for h in eng.hops()]
     finally:
         eng.stop()
 
@@ -884,6 +1020,204 @@ def test_engine_pause_on_a_stopped_engine_does_nothing():
     try:
         assert eng.is_paused() is False
         assert _wait_until(lambda: eng.total_sent() > 0), "a stopped-engine pause stuck"
+    finally:
+        eng.stop()
+
+
+def test_engine_dest_worker_folds_probe_results_into_the_dest_row():
+    """(a) The tcp/udp dest worker records sent/recv/rtt/note into self._dest."""
+    from PySide6.QtCore import QCoreApplication
+    QCoreApplication.instance() or QCoreApplication([])
+    eng = _engine(dest_probe_fn=_fake_dest("tcp :443 open", ok=True, rtt=3.0))
+    eng.start("target.test", _fast_settings(protocol="tcp", port=443))
+    try:
+        assert _wait_until(lambda: eng._dest.sent >= 2 and eng._dest.recv >= 2), \
+            (eng._dest.sent, eng._dest.recv)
+        assert eng._dest.ip == "9.9.9.9", eng._dest.ip
+        assert eng._dest.note == "tcp :443 open", eng._dest.note
+        assert eng._dest.last == 3.0, eng._dest.last
+    finally:
+        eng.stop()
+
+
+def test_engine_dest_worker_counts_a_miss_as_loss_and_keeps_the_note():
+    """A filtered probe (ok=False) is a miss: sent climbs, recv does not, and the note
+    still rides on the dest row so the user sees why nothing came back."""
+    from PySide6.QtCore import QCoreApplication
+    QCoreApplication.instance() or QCoreApplication([])
+    eng = _engine(dest_probe_fn=_fake_dest("tcp :80 filtered", ok=False))
+    eng.start("target.test", _fast_settings(protocol="tcp", port=80))
+    try:
+        assert _wait_until(lambda: eng._dest.sent >= 3), eng._dest.sent
+        assert eng._dest.recv == 0, eng._dest.recv
+        assert eng._dest.loss_pct == 100.0, eng._dest.loss_pct
+        assert eng._dest.note == "tcp :80 filtered", eng._dest.note
+    finally:
+        eng.stop()
+
+
+def test_engine_tcp_snapshot_appends_a_dest_row_with_real_numbers():
+    """(b) Snapshot in tcp mode appends a numbered dest row carrying the note and, once
+    probed, Sent>0 - so it is not the pending placeholder."""
+    from PySide6.QtCore import QCoreApplication
+    QCoreApplication.instance() or QCoreApplication([])
+    eng = _engine(dest_probe_fn=_fake_dest("tcp :443 open", ok=True, rtt=3.0))
+    eng.start("target.test", _fast_settings(protocol="tcp"))
+    try:
+        assert _wait_until(lambda: eng.hops() and eng.hops()[-1].sent > 0), \
+            [(h.ttl, h.sent) for h in eng.hops()]
+        dest = eng.hops()[-1]
+        # ICMP reaches the target at ttl 4 (default topology), so the dest row is numbered 4.
+        assert dest.ttl == 4 and dest.note == "tcp :443 open", (dest.ttl, dest.note)
+        assert dest.recv > 0, dest.recv
+        assert dest.sent > 0, "must not read as the empty placeholder"
+    finally:
+        eng.stop()
+
+
+def test_engine_tcp_dest_row_replaces_the_icmp_target_row():
+    """(c) ICMP reaches the target at ttl 4 (see _fake_topology); in tcp mode the shown
+    rows are the intermediates 1..3 plus the tcp dest row numbered at ttl 4 - it replaces
+    the ICMP ttl-4 target row, because the destination is shown via tcp."""
+    from PySide6.QtCore import QCoreApplication
+    QCoreApplication.instance() or QCoreApplication([])
+    eng = _engine(dest_probe_fn=_fake_dest("tcp :443 open", ok=True, rtt=3.0))
+    eng.start("target.test", _fast_settings(protocol="tcp"))
+    try:
+        assert _wait_until(lambda: eng._final_ttl == 4 and eng._dest.sent > 0), \
+            (eng._final_ttl, eng._dest.sent)
+        ttls = [h.ttl for h in eng.hops()]
+        assert ttls == [1, 2, 3, 4], ttls   # intermediates then the tcp dest row at ttl 4
+        assert eng.hops()[-1].note == "tcp :443 open", eng.hops()[-1].note   # it's the dest, not ICMP
+    finally:
+        eng.stop()
+
+
+def test_engine_tcp_keeps_midpath_unreachable_and_numbers_dest_past_it():
+    """tcp/udp regression: a mid-path ICMP unreachable (a firewall, NOT the target)
+    latches _final_ttl, but the tcp probe still reaches the real target. The firewall
+    hop must stay visible and the dest row numbered one past it, not collapsed onto it."""
+    from PySide6.QtCore import QCoreApplication
+    from .probe import IP_DEST_HOST_UNREACHABLE, IP_TTL_EXPIRED_TRANSIT, ProbeResult
+    QCoreApplication.instance() or QCoreApplication([])
+
+    def probe_fn(dest_ip, ttl, timeout_ms, size):
+        if ttl == 1:
+            return ProbeResult(IP_TTL_EXPIRED_TRANSIT, 1.0, "10.0.0.1", False)
+        # ttl 2+ hit an ICMP-filtering firewall (address != target 9.9.9.9).
+        return ProbeResult(IP_DEST_HOST_UNREACHABLE, 2.0, "10.0.0.2", False, "host unreachable")
+
+    eng = _engine(probe_fn=probe_fn, dest_probe_fn=_fake_dest("tcp :443 open", ok=True, rtt=9.0))
+    eng.start("target.test", _fast_settings(protocol="tcp"))
+    try:
+        assert _wait_until(lambda: eng._final_ttl == 2 and eng._dest.sent > 0), \
+            (eng._final_ttl, eng._dest.sent)
+        hops = eng.hops()
+        assert [h.ttl for h in hops] == [1, 2, 3], [h.ttl for h in hops]
+        assert hops[1].note == "host unreachable" and hops[1].ip == "10.0.0.2", (hops[1].note, hops[1].ip)
+        assert hops[2].note == "tcp :443 open", hops[2].note   # dest at ttl 3, firewall not dropped
+    finally:
+        eng.stop()
+
+
+def test_engine_tcp_numbers_dest_when_target_ignores_icmp():
+    """A tcp target that answers no ICMP at all: _final_ttl stays None, so the dest row
+    is numbered max_answered+1 (one past the last ICMP responder)."""
+    from PySide6.QtCore import QCoreApplication
+    from .probe import IP_REQ_TIMED_OUT, IP_TTL_EXPIRED_TRANSIT, ProbeResult
+    QCoreApplication.instance() or QCoreApplication([])
+
+    def probe_fn(dest_ip, ttl, timeout_ms, size):
+        if ttl <= 3:
+            return ProbeResult(IP_TTL_EXPIRED_TRANSIT, float(ttl), f"10.0.0.{ttl}", False)
+        return ProbeResult(IP_REQ_TIMED_OUT, None, None, False)   # target + beyond ignore ICMP
+
+    eng = _engine(probe_fn=probe_fn, dest_probe_fn=_fake_dest("tcp :443 open", ok=True, rtt=9.0))
+    eng.start("target.test", _fast_settings(protocol="tcp"))
+    try:
+        assert _wait_until(lambda: eng._dest.sent > 0 and eng._final_ttl is None), \
+            (eng._final_ttl, eng._dest.sent)
+        hops = eng.hops()
+        assert hops[-1].note == "tcp :443 open", hops[-1].note
+        assert hops[-1].ttl == 4, hops[-1].ttl   # max_answered (3) + 1
+    finally:
+        eng.stop()
+
+
+def test_engine_transient_unreachable_unlatches():
+    """An unreachable latches the final hop; if that hop reverts to normal transit, the
+    latch clears after FINAL_MISS_LIMIT so the parked tail resumes."""
+    from PySide6.QtCore import QCoreApplication
+    from .engine import FINAL_MISS_LIMIT
+    from .probe import IP_DEST_HOST_UNREACHABLE, IP_TTL_EXPIRED_TRANSIT, ProbeResult
+    QCoreApplication.instance() or QCoreApplication([])
+    n = [0]
+
+    def probe_fn(dest_ip, ttl, timeout_ms, size):
+        if ttl != 2:
+            return ProbeResult(IP_TTL_EXPIRED_TRANSIT, float(ttl), f"10.0.0.{ttl}", False)
+        n[0] += 1  # only the ttl-2 worker touches this
+        if n[0] == 1:
+            return ProbeResult(IP_DEST_HOST_UNREACHABLE, 2.0, "10.0.0.2", False, "host unreachable")
+        return ProbeResult(IP_TTL_EXPIRED_TRANSIT, 2.0, "10.0.0.2", False)  # then normal transit
+
+    eng = _engine(probe_fn=probe_fn)
+    eng.start("target.test", _fast_settings())
+    try:
+        assert _wait_until(lambda: eng._final_ttl is None and n[0] > FINAL_MISS_LIMIT), \
+            (eng._final_ttl, n[0])
+    finally:
+        eng.stop()
+
+
+def test_engine_spawns_no_dest_worker_in_icmp_mode():
+    """(e) icmp mode runs no destination worker and shows no tcp/udp dest row."""
+    import time
+    from PySide6.QtCore import QCoreApplication
+    QCoreApplication.instance() or QCoreApplication([])
+    calls = []
+
+    def spy(target, port, proto, timeout_ms):
+        from .probe import DestResult
+        calls.append(proto)
+        return DestResult(True, 1.0, "x")
+
+    eng = _engine(dest_probe_fn=spy)
+    eng.start("target.test", _fast_settings())  # protocol defaults to icmp
+    try:
+        assert not any(t.name == "dest-probe" for t in eng._threads), \
+            [t.name for t in eng._threads]
+        time.sleep(0.4)
+        assert calls == [], calls
+    finally:
+        eng.stop()
+
+
+def test_engine_spawns_one_dest_worker_in_tcp_mode():
+    from PySide6.QtCore import QCoreApplication
+    QCoreApplication.instance() or QCoreApplication([])
+    eng = _engine(dest_probe_fn=_fake_dest())
+    eng.start("target.test", _fast_settings(protocol="tcp"))
+    try:
+        dest_threads = [t for t in eng._threads if t.name == "dest-probe"]
+        assert len(dest_threads) == 1, [t.name for t in eng._threads]
+    finally:
+        eng.stop()
+
+
+def test_engine_dest_worker_honours_pause():
+    import time
+    from PySide6.QtCore import QCoreApplication
+    QCoreApplication.instance() or QCoreApplication([])
+    eng = _engine(dest_probe_fn=_fake_dest())
+    eng.start("target.test", _fast_settings(protocol="tcp"))
+    try:
+        assert _wait_until(lambda: eng._dest.sent >= 2), eng._dest.sent
+        eng.pause()
+        time.sleep(0.3)                 # three intervals: let any in-flight probe land
+        frozen = eng._dest.sent
+        time.sleep(0.3)
+        assert eng._dest.sent == frozen, (frozen, eng._dest.sent)
     finally:
         eng.stop()
 

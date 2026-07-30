@@ -38,6 +38,41 @@ func TestRowFormat(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("unresolved hop Row()=%v want %v", got, want)
 	}
+
+	// The appended tcp/udp destination row (TTL 0) renders a blank "#" and folds
+	// its note into the Host cell.
+	dest := engine.HopStats{TTL: 0, IP: "8.8.8.8", Note: "tcp :443 open", Sent: 5, Recv: 5,
+		Last: f64(21.3), Best: f64(20.1), Worst: f64(55.7)}
+	got = Row(dest)
+	if got[0] != "" || got[1] != "8.8.8.8 (tcp :443 open)" {
+		t.Errorf("dest Row() #=%q host=%q want blank # and folded note", got[0], got[1])
+	}
+}
+
+// TestExportKeepsDestRowDropsPlaceholder: the empty "no response" placeholder
+// (TTL 0, Sent 0) is excluded from exports; the tcp/udp destination row (TTL 0
+// with real Sent/RTT) is kept so an exported tcp/udp trace shows the result.
+func TestExportKeepsDestRowDropsPlaceholder(t *testing.T) {
+	placeholder := engine.HopStats{TTL: 0, IP: "8.8.8.8", Note: "no response"}
+	destRow := engine.HopStats{TTL: 0, IP: "8.8.8.8", Note: "tcp :443 open", Sent: 5, Recv: 5,
+		Last: f64(21.3), Best: f64(20.1), Worst: f64(55.7)}
+	hops := []engine.HopStats{{TTL: 1, IP: "10.0.0.1", Sent: 5, Recv: 5, Last: f64(1)}, placeholder}
+
+	// Placeholder dropped: CSV has header + 1 real hop = 2 rows.
+	rows, _ := csv.NewReader(strings.NewReader(ToCSV("8.8.8.8", measured(hops)))).ReadAll()
+	if len(rows) != 2 {
+		t.Errorf("with placeholder: %d csv rows, want 2 (header + 1 hop)", len(rows))
+	}
+
+	// Dest row kept: header + real hop + dest = 3 rows, last carries the note.
+	hops[1] = destRow
+	rows, _ = csv.NewReader(strings.NewReader(ToCSV("8.8.8.8", measured(hops)))).ReadAll()
+	if len(rows) != 3 {
+		t.Fatalf("with dest row: %d csv rows, want 3", len(rows))
+	}
+	if rows[2][0] != "" || !strings.Contains(rows[2][1], "tcp :443 open") {
+		t.Errorf("dest csv row=%v want blank # and the tcp note", rows[2])
+	}
 }
 
 func TestCSVHeaderAndRows(t *testing.T) {

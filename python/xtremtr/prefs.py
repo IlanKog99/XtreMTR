@@ -1,5 +1,8 @@
 """Preferences dialog. Every change writes through to the Settings object at once,
-so the window can apply themes and layouts live."""
+so the window can apply themes and layouts live. Cancel rolls those live edits back
+to the snapshot taken when the dialog opened; Save keeps them."""
+
+from dataclasses import fields
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -25,6 +28,7 @@ class PreferencesDialog(QDialog):
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
         self.settings = settings
+        self._original = settings.copy()   # revert target for Cancel
         self.setWindowTitle("Preferences")
         self.setMinimumWidth(420)
 
@@ -33,8 +37,9 @@ class PreferencesDialog(QDialog):
         tabs.addTab(self._appearance_page(), "Appearance")
         tabs.addTab(self._export_page(), "Export")
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.rejected.connect(self.accept)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)   # Save: keep the live edits
+        buttons.rejected.connect(self.reject)   # Cancel: reject() rolls them back
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 12)
@@ -43,6 +48,20 @@ class PreferencesDialog(QDialog):
         layout.addWidget(buttons)
 
         self._update_timeout_hint()
+
+    def reject(self) -> None:
+        """Cancel (and Escape / close): discard the live edits by restoring the
+        snapshot, and undo the theme/layout preview by telling the window to
+        re-apply the originals."""
+        theme_moved = self.settings.theme != self._original.theme
+        layout_moved = self.settings.layout != self._original.layout
+        for f in fields(self._original):
+            setattr(self.settings, f.name, getattr(self._original, f.name))
+        if theme_moved:
+            self.theme_changed.emit(self.settings.theme)
+        if layout_moved:
+            self.layout_changed.emit(self.settings.layout)
+        super().reject()
 
     # -- pages -------------------------------------------------------------
 
@@ -81,7 +100,7 @@ class PreferencesDialog(QDialog):
         self.timeout.setValue(self.settings.timeout_ms)
         self.timeout.valueChanged.connect(self._on_timeout)
 
-        self.resolve_dns = QCheckBox("Resolve hop addresses to hostnames")
+        self.resolve_dns = QCheckBox("Resolve DNS")
         self.resolve_dns.setChecked(self.settings.resolve_dns)
         self.resolve_dns.toggled.connect(
             lambda v: setattr(self.settings, "resolve_dns", v))

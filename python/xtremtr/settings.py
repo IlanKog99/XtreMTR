@@ -6,6 +6,7 @@ from pathlib import Path
 
 LAYOUTS = ("full-bleed", "boxed-card", "sidebar")
 FORMATS = ("csv", "html", "json", "text")
+PROTOCOLS = ("icmp", "tcp", "udp")
 
 # key -> (minimum, maximum), applied to whatever the file contains
 CLAMPS = {
@@ -13,6 +14,7 @@ CLAMPS = {
     "max_hops": (1, 64),
     "packet_size": (32, 1472),
     "timeout_ms": (100, 5000),
+    "port": (1, 65535),
 }
 
 
@@ -33,6 +35,8 @@ class Settings:
     packet_size: int = 64
     timeout_ms: int = 1000
     resolve_dns: bool = True
+    protocol: str = "icmp"       # icmp = path only; tcp/udp adds a dest-port probe
+    port: int = 443              # target port, only used when protocol is tcp/udp
     theme: str = "adwaita-dark"
     layout: str = "full-bleed"
     default_format: str = "csv"
@@ -61,6 +65,16 @@ class Settings:
         s.max_hops = num("probe", "max_hops", int, s.max_hops)
         s.packet_size = num("probe", "packet_size", int, s.packet_size)
         s.timeout_ms = num("probe", "timeout_ms", int, s.timeout_ms)
+        # Port 0 means "unset" -> the default 443, then clamp (matches the Go port).
+        raw_port = parser.get("probe", "port", fallback=None)
+        if raw_port is not None:
+            try:
+                p = int(raw_port)
+                s.port = _clamp("port", 443 if p == 0 else p)
+            except (TypeError, ValueError):
+                pass
+        proto = parser.get("probe", "protocol", fallback=s.protocol).strip().lower()
+        s.protocol = proto if proto in PROTOCOLS else "icmp"
         try:
             s.resolve_dns = parser.getboolean("probe", "resolve_dns", fallback=s.resolve_dns)
         except ValueError:
@@ -83,6 +97,8 @@ class Settings:
             "packet_size": str(self.packet_size),
             "timeout_ms": str(self.timeout_ms),
             "resolve_dns": "true" if self.resolve_dns else "false",
+            "protocol": self.protocol,
+            "port": str(self.port),
         }
         parser["appearance"] = {"theme": self.theme, "layout": self.layout}
         parser["export"] = {"default_format": self.default_format}
